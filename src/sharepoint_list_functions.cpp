@@ -457,9 +457,8 @@ ListTarget ResolveList(ClientContext &context, const string &list, const string 
 	ListTarget t;
 	// Lists hang off a site, not a path: the secret in scope for the drive
 	// root is the one used.
-	auto opener = ClientData::Get(context).file_opener.get();
 	// A named site needs no drive in the secret (#95); the secret's own site does.
-	t.auth = GetAuthContext(opener, SHAREPOINT_SCHEME, site.empty());
+	t.auth = GetAuthContext(context, site.empty());
 	GraphClient client(t.auth);
 	t.site_id = ResolveSite(client, t.auth, site);
 
@@ -1487,8 +1486,7 @@ unique_ptr<FunctionData> FilesBind(ClientContext &context, TableFunctionBindInpu
 		}
 		const auto arg = StringValue::Get(input.inputs[0]);
 		const string pattern = IsSharepointUri(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
-		auto opener = ClientData::Get(context).file_opener.get();
-		const auto auth = GetAuthContext(opener, pattern);
+		const auto auth = GetFileAuthContext(context, pattern);
 		GraphClient client(auth);
 		const string what = "the files of '" + pattern + "'";
 
@@ -2106,8 +2104,7 @@ CatalogList CatalogListOf(ClientContext &context, const string &site_id, const s
 
 string CreateListForCatalog(ClientContext &context, const string &site_id, const string &name,
                             const vector<string> &column_names, const vector<LogicalType> &column_types) {
-	auto opener = ClientData::Get(context).file_opener.get();
-	const auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME);
+	const auto auth = GetAuthContext(context);
 	const string what = "a new list '" + name + "'";
 	picojson::array columns;
 	case_insensitive_set_t internal_names;
@@ -2194,8 +2191,7 @@ string CreateListForCatalog(ClientContext &context, const string &site_id, const
 }
 
 vector<CatalogList> ListCatalogLists(ClientContext &context, const string &site, string &site_id) {
-	auto opener = ClientData::Get(context).file_opener.get();
-	const auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME);
+	const auto auth = GetAuthContext(context);
 	GraphClient client(auth);
 	site_id = ResolveSite(client, auth, site);
 	const string what = "the lists of site '" + (site.empty() ? string("(the secret's)") : site) + "'";

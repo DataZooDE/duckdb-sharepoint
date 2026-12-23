@@ -52,8 +52,7 @@ unique_ptr<FunctionData> VersionsBind(ClientContext &context, TableFunctionBindI
 		}
 		const auto arg = StringValue::Get(input.inputs[0]);
 		const string path = IsSharepointUri(arg) || IsSharepointWebUrl(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
-		auto opener = ClientData::Get(context).file_opener.get();
-		const auto target = ResolveSharepointPath(opener, path); // a browser URL names its own drive (#95)
+		const auto target = ResolveSharepointPath(context, path); // a browser URL names its own drive (#95)
 		auto parsed = ParseSharepointUri(target.path);
 		if (!parsed.ok) {
 			throw InvalidInputException("sharepoint: %s", parsed.error);

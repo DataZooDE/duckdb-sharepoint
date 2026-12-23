@@ -12,6 +12,7 @@ class Authenticator;
 
 namespace duckdb {
 
+class ClientContext;
 class FileOpener;
 
 namespace sharepoint {
@@ -70,6 +71,12 @@ struct AuthContext {
 //! DRIVE_ID or SITE_ID) is accepted with an empty drive_id -- for the
 //! discovery functions that find one (#95).
 AuthContext GetAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive = true);
+//! For a function on something else than files (a list, mail, ...), which hangs
+//! off the secret of the drive root. Throws if enable_external_access is off.
+AuthContext GetAuthContext(ClientContext &context, bool require_drive = true);
+//! For a function that names a file or a folder. With enable_external_access
+//! off it has to be in allowed_directories or allowed_paths.
+AuthContext GetFileAuthContext(ClientContext &context, const string &path);
 
 //! A path as the filesystem works on it (#95): `path` is a sharepoint://
 //! path on `auth.drive_id`. A sharepoint:// path is itself, on the secret's
@@ -82,18 +89,19 @@ struct ResolvedPath {
 	string web_prefix;
 };
 ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string &path);
+//! For a function: see GetFileAuthContext.
+ResolvedPath ResolveSharepointPath(ClientContext &context, const string &path);
 
 //! `root_relative` (a path in target's drive) as the caller wrote paths: a
 //! browser URL under the same library, or a sharepoint:// path.
 string WebPathOf(const ResolvedPath &target, const string &root_relative);
 
-//! The secret in scope for `path`, for SharePoint's own REST API on `host`
+//! The secret of the drive root, for SharePoint's own REST API on `host`
 //! ("contoso.sharepoint.com"; #97: list attachments, which Graph has no API
 //! for). Same credentials, resource https://<host>; no drive.
 //! `client_secret_app` is set for PROVIDER client_credentials, whose app-only
 //! tokens that API refuses -- for the error message.
-AuthContext GetSharepointRestAuth(optional_ptr<FileOpener> opener, const string &path, const string &host,
-                                  bool &client_secret_app);
+AuthContext GetSharepointRestAuth(ClientContext &context, const string &host, bool &client_secret_app);
 
 //! True if any `sharepoint` secret exists at all (whatever its scope). Lets
 //! FileExists answer core's speculative probes with false when the extension

@@ -18,6 +18,7 @@
 #include "duckdb/common/unordered_map.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>

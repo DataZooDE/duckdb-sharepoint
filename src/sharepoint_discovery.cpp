@@ -67,8 +67,7 @@ struct RowsBindData : public TableFunctionData {
 };
 
 AuthContext AnyDriveAuth(ClientContext &context) {
-	auto opener = ClientData::Get(context).file_opener.get();
-	return GetAuthContext(opener, SHAREPOINT_SCHEME, false);
+	return GetAuthContext(context, false);
 }
 
 unique_ptr<FunctionData> SitesBind(ClientContext &context, TableFunctionBindInput &input,

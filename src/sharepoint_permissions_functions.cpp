@@ -50,8 +50,7 @@ unique_ptr<FunctionData> PermissionsBind(ClientContext &context, TableFunctionBi
 			throw InvalidInputException("sharepoint: %s", parsed.error);
 		}
 		const auto &uri = parsed.uri;
-		auto opener = ClientData::Get(context).file_opener.get();
-		const auto auth = GetAuthContext(opener, path);
+		const auto auth = GetFileAuthContext(context, path);
 		GraphClient client(auth);
 
 		// The items: one by id or literal path (a folder too), or the files a

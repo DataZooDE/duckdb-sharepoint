@@ -83,6 +83,7 @@ class Server:
     def __init__(self, cert, key, faulty, fault, content, form):
         self.form = form  # what a token request has to say
         self.faulty, self.fault, self.content = faulty, fault, content
+        self.connections = 0
         self.wrong = []  # requests that are not as they have to be
         self.asked = threading.Event()  # the silent host has a request
         self.read = threading.Event()  # the file's bytes went out
@@ -100,6 +101,7 @@ class Server:
                 raw, _ = self.listener.accept()
             except OSError:
                 return
+            self.connections += 1
             threading.Thread(target=self.serve, args=(raw,), daemon=True).start()
 
     def serve(self, raw):
@@ -203,6 +205,10 @@ CASES = {
     "upload-reset-while-awaited": (STORAGE, "reset-while-awaited", "big.csv' failed after", 90),
     "upload-reset-after-handshake": (STORAGE, "reset-after-handshake", "big.csv' failed after", 90),
     "refresh-token": (None, "none", "invented bytes", 5),
+    # the values of a signed URL and the token stay out of DuckDB's log
+    "http-log": (None, "none", f"https://{STORAGE}/download?tempauth=redacted&z=redacted", 5),
+    # no connection at all, not even for a token
+    "no-external-access": (None, "none", "Microsoft 365 cannot be reached", 5),
     "file-like-an-error": (None, "none", "activityLimitReached", 5),
     # a CLI that reads from a pipe says nothing more after Ctrl-C and ends: it has to do so soon
     "login-silent-then-ctrl-c": (LOGIN, "interrupt", "", 10),
@@ -232,6 +238,11 @@ def run(cli, extension, work, ca, cert, key, name):
         cli_run = subprocess.Popen([cli, "-unsigned", "-no-init"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, env=env, cwd=work)
         rest = setup + (WRITE if name.startswith("upload") else READ) + STILL
+        if name == "http-log":
+            rest = ("CALL enable_logging('HTTP', storage='memory');\n" + setup + READ +
+                    ".mode list\nSELECT message FROM duckdb_logs WHERE type = 'HTTP';\n" + STILL)
+        if name == "no-external-access":
+            rest = setup + "SET enable_external_access = false;\nSELECT * FROM sharepoint_sites();\n" + STILL
         if fault == "kept":
             cli_run.stdin.write(setup + READ)
             cli_run.stdin.flush()
@@ -266,6 +277,11 @@ def run(cli, extension, work, ca, cert, key, name):
         problems.append(f"'{expected}' is missing from the output")
     if fault == "kept" and "Error" in output:  # the dropped connection is replaced, unnoticed
         problems.append("a statement failed")
+    if name == "http-log":
+        problems += [f"the log contains {secret}" for secret in ("v1.aa", "x%20y", "invented-token", "invented secret")
+                     if secret in output.split("Success")[-1]]
+    if name == "no-external-access" and server.connections:
+        problems.append(f"{server.connections} connections were opened")
     problems += sorted(set(server.wrong))
     if took > limit:
         problems.append(f"took {took:.1f}s, limit {limit}s")

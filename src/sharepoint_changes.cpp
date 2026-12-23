@@ -69,8 +69,7 @@ unique_ptr<FunctionData> ChangesBind(ClientContext &context, TableFunctionBindIn
 				throw InvalidInputException("sharepoint: that is not a token sharepoint_changes returned");
 			}
 		}
-		auto opener = ClientData::Get(context).file_opener.get();
-		const auto auth = GetAuthContext(opener, path);
+		const auto auth = GetFileAuthContext(context, path);
 		GraphClient client(auth);
 		const string what = "the changes under '" + path + "'";
 

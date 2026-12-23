@@ -168,8 +168,7 @@ unique_ptr<FunctionData> SearchBind(ClientContext &context, TableFunctionBindInp
 			throw InvalidInputException("sharepoint: max_results must be positive");
 		}
 
-		auto opener = ClientData::Get(context).file_opener.get();
-		const auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME);
+		const auto auth = GetAuthContext(context);
 		GraphClient client(auth);
 		const string what = "the search for '" + query + "'";
 		auto data = make_uniq<SearchBindData>();

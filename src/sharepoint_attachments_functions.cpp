@@ -84,9 +84,8 @@ unique_ptr<FunctionData> AttachmentsBind(ClientContext &context, TableFunctionBi
 				}
 			}
 		}
-		auto opener = ClientData::Get(context).file_opener.get();
 		// As read_sharepoint_list: a named site needs no drive in the secret.
-		auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME, site.empty());
+		auto auth = GetAuthContext(context, site.empty());
 		GraphClient client(auth);
 		const auto site_id = ResolveSiteId(client, auth, site);
 		const string what = "list '" + list + "'" + (site.empty() ? string() : " on site '" + site + "'");
@@ -103,7 +102,7 @@ unique_ptr<FunctionData> AttachmentsBind(ClientContext &context, TableFunctionBi
 		if (!SplitSiteWebUrl(web_url, data->site)) {
 			throw IOException("sharepoint: the site of %s is not on a SharePoint host ('%s')", what, web_url);
 		}
-		data->rest = GetSharepointRestAuth(opener, SHAREPOINT_SCHEME, data->site.host, data->client_secret_app);
+		data->rest = GetSharepointRestAuth(context, data->site.host, data->client_secret_app);
 		string path = AttachmentItemsPath(data->site, list_id, item_id);
 		if (path.empty()) {
 			throw IOException("sharepoint: %s has an id that is not a GUID ('%s')", what, list_id);

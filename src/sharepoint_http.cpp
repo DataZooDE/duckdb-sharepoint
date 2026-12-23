@@ -13,6 +13,7 @@
 #include "duckdb/main/database.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <random>
 #include <thread>
 
@@ -36,6 +37,7 @@ http::Judgement Judge(const http::Attempt &a) {
 
 http::Attempt Send(const RequestScope &scope, http::Request request, http::Authenticator *login, int tries,
                    Urgency urgency, const Patience &patience = Patience()) {
+	scope.RequireAccess();
 	auto &wire = Wire::Get();
 	http::Policy policy;
 	policy.max_retries = tries - 1;
@@ -85,6 +87,23 @@ RequestScope::RequestScope(optional_ptr<FileOpener> opener) {
 	}
 	if (auto db = FileOpener::TryGetDatabase(opener)) {
 		database = db->shared_from_this();
+	}
+}
+
+RequestScope::RequestScope(ClientContext &context, string file_p)
+    : query(context.shared_from_this()), database(DatabaseInstance::GetDatabase(context).shared_from_this()),
+      check_access(true), file(std::move(file_p)) {
+}
+
+void RequestScope::RequireAccess() const {
+	auto context = check_access ? query.lock() : nullptr;
+	if (!context) {
+		return;
+	}
+	if (file.empty()) {
+		http::RequireExternalAccess(*context, "Microsoft 365 cannot be reached");
+	} else {
+		http::RequireFileAccess(*context, file);
 	}
 }
 

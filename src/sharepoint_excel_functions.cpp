@@ -122,8 +122,7 @@ Workbook OpenWorkbook(ClientContext &context, const string &arg) {
 			throw InvalidInputException("sharepoint: '%s' is the drive root, not a workbook", wb.path);
 		}
 	}
-	auto opener = ClientData::Get(context).file_opener.get();
-	auto target = ResolveSharepointPath(opener, wb.path);
+	auto target = ResolveSharepointPath(context, wb.path);
 	auto parsed = ParseSharepointUri(target.path);
 	if (!parsed.ok) {
 		throw InvalidInputException("sharepoint: %s", parsed.error);

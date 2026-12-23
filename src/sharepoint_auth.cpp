@@ -25,6 +25,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/file_opener.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 
@@ -389,10 +390,11 @@ void PersistRotatedRefreshToken(optional_ptr<FileOpener> opener, const SecretMat
 //! GetAuthContext, or with `rest_host` set (#97) the same credentials for
 //! SharePoint's own REST API on that host: only `login` and `credential_fp`
 //! are filled, no drive is resolved.
-AuthContext BuildAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive,
-                             const string &rest_host, bool *client_secret_app) {
+AuthContext BuildAuthContext(const shared_ptr<RequestScope> &scope_of_query, optional_ptr<FileOpener> opener,
+                             const string &path, bool require_drive, const string &rest_host,
+                             bool *client_secret_app) {
+	scope_of_query->RequireAccess();
 	const bool rest = !rest_host.empty();
-	const auto scope_of_query = make_shared_ptr<RequestScope>(opener);
 	const auto match = LookupSecret(opener, path);
 	const auto &secret = dynamic_cast<const KeyValueSecret &>(match.GetSecret());
 
@@ -588,25 +590,14 @@ AuthContext BuildAuthContext(optional_ptr<FileOpener> opener, const string &path
 	return auth;
 }
 
-} // namespace
-
-AuthContext GetAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive) {
-	return BuildAuthContext(opener, path, require_drive, string(), nullptr);
+optional_ptr<FileOpener> OpenerOf(ClientContext &context) {
+	return ClientData::Get(context).file_opener.get();
 }
 
-AuthContext GetSharepointRestAuth(optional_ptr<FileOpener> opener, const string &path, const string &host,
-                                  bool &client_secret_app) {
-	// A token goes only to a SharePoint host, never to one a caller made up.
-	if (host.empty() || !IsSharepointWebUrl("https://" + host + "/")) {
-		throw InvalidInputException("sharepoint: '%s' is not a SharePoint host", host);
-	}
-	return BuildAuthContext(opener, path, false, StringUtil::Lower(host), &client_secret_app);
-}
-
-ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string &path) {
+ResolvedPath ResolvePath(const shared_ptr<RequestScope> &scope, optional_ptr<FileOpener> opener, const string &path) {
 	ResolvedPath out;
 	if (!IsSharepointWebUrl(path)) {
-		out.auth = GetAuthContext(opener, path);
+		out.auth = BuildAuthContext(scope, opener, path, true, string(), nullptr);
 		out.path = path;
 		return out;
 	}
@@ -617,7 +608,7 @@ ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string
 	const auto &url = parsed.url;
 	// The secret applies as for any path (its SCOPE may name the site's URL);
 	// its own drive is not needed -- the URL names one.
-	out.auth = GetAuthContext(opener, path, false);
+	out.auth = BuildAuthContext(scope, opener, path, false, string(), nullptr);
 	const auto &auth = out.auth;
 	string drive_id;
 	if (url.kind == WebUrlKind::SHARING) {
@@ -711,6 +702,39 @@ ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string
 	// it is reached by sharepoint:// or by its browser address.
 	out.auth.identity = Fingerprint({auth.credential_fp, auth.graph_endpoint, drive_id});
 	return out;
+}
+
+} // namespace
+
+AuthContext GetAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive) {
+	return BuildAuthContext(make_shared_ptr<RequestScope>(opener), opener, path, require_drive, string(), nullptr);
+}
+
+AuthContext GetAuthContext(ClientContext &context, bool require_drive) {
+	return BuildAuthContext(make_shared_ptr<RequestScope>(context, string()), OpenerOf(context), SHAREPOINT_SCHEME,
+	                        require_drive, string(), nullptr);
+}
+
+AuthContext GetFileAuthContext(ClientContext &context, const string &path) {
+	return BuildAuthContext(make_shared_ptr<RequestScope>(context, path), OpenerOf(context), path, true, string(),
+	                        nullptr);
+}
+
+AuthContext GetSharepointRestAuth(ClientContext &context, const string &host, bool &client_secret_app) {
+	// A token goes only to a SharePoint host, never to one a caller made up.
+	if (host.empty() || !IsSharepointWebUrl("https://" + host + "/")) {
+		throw InvalidInputException("sharepoint: '%s' is not a SharePoint host", host);
+	}
+	return BuildAuthContext(make_shared_ptr<RequestScope>(context, string()), OpenerOf(context), SHAREPOINT_SCHEME,
+	                        false, StringUtil::Lower(host), &client_secret_app);
+}
+
+ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string &path) {
+	return ResolvePath(make_shared_ptr<RequestScope>(opener), opener, path);
+}
+
+ResolvedPath ResolveSharepointPath(ClientContext &context, const string &path) {
+	return ResolvePath(make_shared_ptr<RequestScope>(context, path), OpenerOf(context), path);
 }
 
 string WebPathOf(const ResolvedPath &target, const string &root_relative) {

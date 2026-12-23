@@ -829,10 +829,9 @@ private:
 		if (workbooks_loaded) {
 			return;
 		}
-		auto opener = ClientData::Get(context).file_opener.get();
 		const string folder = string(SHAREPOINT_SCHEME) + workbooks;
 		// GraphClient keeps a reference to its auth context: it must outlive it.
-		const auto auth = GetAuthContext(opener, folder);
+		const auto auth = GetFileAuthContext(context, folder);
 		GraphClient client(auth);
 		auto parsed = ParseSharepointUri(folder);
 		if (!parsed.ok || parsed.uri.kind != SharepointUriKind::PATH) {
@@ -913,10 +912,11 @@ string SiteOfPath(const string &path) {
 	return site;
 }
 
-unique_ptr<Catalog> SharepointAttach(optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db,
+unique_ptr<Catalog> SharepointAttach(optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &db,
                                      const string &, AttachInfo &info, AttachOptions &) {
 	unique_ptr<Catalog> result;
 	DATAZOO_GUARDED_BLOCK(SHAREPOINT_BANNER, {
+		RequestScope(context, string()).RequireAccess(); // no request yet, but it could do nothing
 		string workbooks;
 		for (auto &option : info.options) {
 			if (StringUtil::CIEquals(option.first, "workbooks")) {

@@ -23,8 +23,17 @@ namespace sharepoint {
 //! and is logged for the database.
 class RequestScope {
 public:
+	//! For the file system: DuckDB has already asked whether the path is allowed.
 	explicit RequestScope(optional_ptr<FileOpener> opener);
+	//! For a function that names its `file` itself, or one that reads something
+	//! else than files (`file` empty).
+	RequestScope(ClientContext &context, string file);
 
+	//! Throws PermissionException if enable_external_access is off, unless the
+	//! file is in allowed_directories or allowed_paths. Asked before every
+	//! request, as a prepared statement or an attached catalog can be older than
+	//! the setting; whoever starts a browser or a program asks too.
+	void RequireAccess() const;
 	//! Throws DuckDB's own error if the query is to stop (Ctrl-C, max_execution_time).
 	void Check() const;
 	//! Asked while a request or a pause is under way. Valid as long as this is.
@@ -38,6 +47,8 @@ public:
 private:
 	weak_ptr<ClientContext> query;
 	weak_ptr<DatabaseInstance> database;
+	bool check_access = false;
+	string file;
 };
 
 //! How long the caller waits for an answer.

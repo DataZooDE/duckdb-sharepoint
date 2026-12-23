@@ -1,0 +1,228 @@
+# name: test/sql/external_access_offline.test
+# description: enable_external_access = false stops every way to Microsoft,
+#              before a token is asked for; allowed_directories lets files
+#              through, as for DuckDB's own file systems.
+# group: [sharepoint]
+#
+# There is no secret, deliberately: "no secret configured" is the proof that a
+# statement got past the check, and nothing here can reach the network.
+
+require sharepoint
+
+# Opens the directory of persistent secrets, which is refused later on.
+statement ok
+SELECT * FROM duckdb_secrets();
+
+statement ok
+ATTACH 'sharepoint://sites/Sales' AS sales (TYPE sharepoint);
+
+statement ok
+SET allowed_directories = ['sharepoint://Open/'];
+
+statement ok
+SET enable_external_access = false;
+
+# --- not files: refused
+
+statement error
+SELECT * FROM read_sharepoint_list('Orders');
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM sharepoint_list_changes('Orders');
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM read_sharepoint_list_attachments('Orders');
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM sharepoint_sites();
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM sharepoint_drives();
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM search_sharepoint('x');
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM read_outlook_messages();
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM read_planner_tasks('plan1');
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM read_todo_tasks();
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+SELECT * FROM read_onenote_pages(notebook := 'Projects');
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+# DuckDB refuses the target of a COPY before the extension is asked.
+statement error
+COPY (SELECT 'x' AS Title) TO 'Orders' (FORMAT sharepoint_list);
+----
+Permission Error
+
+statement error
+COPY (SELECT 'T' AS title, 'x' AS content) TO 'Projects/Q4' (FORMAT onenote);
+----
+Permission Error
+
+statement error
+SELECT * FROM sales.Orders;
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+CREATE TABLE sales.Forecast AS SELECT 1 AS Amount;
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+statement error
+ATTACH 'sharepoint://sites/Other' AS other (TYPE sharepoint);
+----
+Microsoft 365 cannot be reached: enable_external_access is false in this session
+
+# --- files: refused outside the allowed directory, let through inside it
+
+statement error
+SELECT * FROM read_sharepoint_files('sharepoint://Closed/*.pdf');
+----
+Permission Error
+
+statement error
+SELECT * FROM read_sharepoint_files('sharepoint://Open/*.pdf');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM sharepoint_changes('sharepoint://Closed/x.csv');
+----
+Permission Error
+
+statement error
+SELECT * FROM sharepoint_changes('sharepoint://Open/x.csv');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM sharepoint_versions('sharepoint://Closed/x.csv');
+----
+Permission Error
+
+statement error
+SELECT * FROM sharepoint_versions('sharepoint://Open/x.csv');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM sharepoint_permissions('sharepoint://Closed/x.csv');
+----
+Permission Error
+
+statement error
+SELECT * FROM sharepoint_permissions('sharepoint://Open/x.csv');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM read_excel_table('sharepoint://Closed/x.xlsx', 'Sales');
+----
+Permission Error
+
+statement error
+SELECT * FROM read_excel_table('sharepoint://Open/x.xlsx', 'Sales');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM read_excel_range('sharepoint://Closed/x.xlsx', 'S!A1:B2');
+----
+Permission Error
+
+statement error
+SELECT * FROM read_excel_range('sharepoint://Open/x.xlsx', 'S!A1:B2');
+----
+no `sharepoint` secret configured
+
+statement error
+COPY (SELECT 1 AS a) TO 'sharepoint://Closed/x.xlsx' (FORMAT excel_table, TABLE 'T');
+----
+Permission Error
+
+statement error
+COPY (SELECT 1 AS a) TO 'sharepoint://Open/x.xlsx' (FORMAT excel_table, TABLE 'T');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM read_csv('sharepoint://Closed/x.csv');
+----
+Permission Error
+
+statement error
+SELECT * FROM read_csv('sharepoint://Open/x.csv');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT file_size('sharepoint://Closed/x.csv');
+----
+Permission Error
+
+statement error
+SELECT file_size('sharepoint://Open/x.csv');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT remove_file('sharepoint://Closed/x.csv');
+----
+Permission Error
+
+statement error
+SELECT remove_file('sharepoint://Open/x.csv');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT write_blob('sharepoint://Closed/x.csv', 'x'::BLOB);
+----
+Permission Error
+
+statement error
+SELECT * FROM read_docx('sharepoint://Closed/x.docx');
+----
+Permission Error
+
+statement error
+SELECT * FROM read_docx('sharepoint://Open/x.docx');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM glob('sharepoint://Closed/*');
+----
+Permission Error
+
+statement error
+SELECT * FROM glob('sharepoint://Open/*');
+----
+no `sharepoint` secret configured
