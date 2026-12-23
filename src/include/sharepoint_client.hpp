@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sharepoint_auth.hpp"
+#include "sharepoint_http.hpp"
 #include "sharepoint_request.hpp"
 #include "sharepoint_upload.hpp"
 
@@ -44,9 +45,6 @@ struct ChildEntry {
 //   root-relative path  ->  /drives/{drive}/root:/{path}
 //   item id             ->  /drives/{drive}/items/{id}
 // ---------------------------------------------------------------------------
-//! Sleep before retry number `failed_attempt` per the shared policy
-//! (BackoffDelayMs: 500 ms doubling to 20 s, +/-25% per-thread jitter,
-//! Retry-After as a floor). Used by every retry loop that talks to Microsoft.
 void SleepBeforeRetry(int failed_attempt, int retry_after_seconds);
 
 //! One open upload session. `upload_url` is a credential (pre-authenticated)
@@ -64,8 +62,14 @@ struct GraphUploadSession {
 
 class GraphClient {
 public:
-	explicit GraphClient(const AuthContext &auth) : auth(auth) {
+	explicit GraphClient(const AuthContext &auth, Urgency urgency = Urgency::QUERY) : auth(auth), urgency(urgency) {
 	}
+
+	//! Sleep before retry number `failed_attempt` per the shared policy
+	//! (BackoffDelayMs: 500 ms doubling to 20 s, +/-25% jitter, Retry-After as a
+	//! floor), for the loops that are not the library's: parts of a $batch,
+	//! something that is not visible yet. Throws if the query is stopped.
+	void Pause(int failed_attempt, int retry_after_seconds) const;
 
 	//! Metadata by root-relative path (empty path == the drive root).
 	DriveItemMeta StatByPath(const string &root_relative_path);
@@ -78,8 +82,7 @@ public:
 
 	//! Read [offset, offset+length) of an item's content into `out`. Sends a
 	//! Range header; Graph 302-redirects /content to a pre-authenticated
-	//! download URL, which is fetched verbatim by PreauthenticatedRequest
-	//! (never by httplib, which would re-sort its signed query -> 401).
+	//! download URL, which is fetched byte for byte by SendSigned.
 	//! With `version`, the bytes of that earlier version (/versions/<v>/content).
 	void ReadRange(const string &item_id, int64_t offset, int64_t length, string &out, const string &version = "");
 
@@ -129,7 +132,7 @@ public:
 	//! Any workbook request: `method` GET, POST or PATCH, `json_body` sent as
 	//! application/json, `session_id` as the workbook-session-id header when
 	//! not empty. `idempotent = false` for a request that must not be applied
-	//! twice (rows/add, tables/add): it is re-sent only after throttling.
+	//! twice (rows/add, tables/add): it is re-sent only if Graph refused it.
 	//! With `status` given, a 404 is returned in-band (empty body) instead of
 	//! thrown; every other non-2xx throws.
 	string WorkbookCall(const string &method, const string &item_id, const string &resource, const string &json_body,
@@ -145,20 +148,26 @@ public:
 	//! POST or PATCH a body (JSON unless `content_type` says otherwise, e.g.
 	//! a OneNote page's text/html) to any Graph path and return the reply's
 	//! body; non-2xx throws, naming `what`. `idempotent = false` (a $batch
-	//! that creates items): re-sent only after throttling.
+	//! that creates items): re-sent only if Graph refused it.
 	string GraphSend(const string &method, const string &path, const string &json_body, const string &what,
 	                 bool idempotent, const string &content_type = "application/json");
 
 private:
+	http::Attempt Send(http::Request request);
+	http::Attempt Get(const string &path);
+	http::Attempt Write(const string &method, const string &path, const string &body, bool idempotent,
+	                    const string &content_type = "application/json");
+
 	const AuthContext &auth;
+	const Urgency urgency;
 };
 
 //! GET `path` from SharePoint's own REST API on https://<host> (#97: list
-//! attachments, which Graph has no API for), with a token from `tokens` and
+//! attachments, which Graph has no API for), with the login of `rest` and
 //! the retries Graph calls get. The status; `body` gets the answer whatever
 //! it is. Throws only when no answer came. `host` must be a SharePoint host
-//! (GetSharepointRestTokens checks it).
-int SharepointRestGet(TokenSource &tokens, const string &host, const string &path, string &body);
+//! (GetSharepointRestAuth checks it).
+int SharepointRestGet(const AuthContext &rest, const string &host, const string &path, string &body);
 
 } // namespace sharepoint
 } // namespace duckdb

@@ -910,6 +910,7 @@ namespace {
 AuthContext BuildAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive,
                              const string &rest_host, bool *client_secret_app) {
 	const bool rest = !rest_host.empty();
+	const auto scope_of_query = make_shared_ptr<RequestScope>(opener);
 	const auto match = LookupSecret(opener, path);
 	const auto &secret = dynamic_cast<const KeyValueSecret &>(match.GetSecret());
 
@@ -955,6 +956,7 @@ AuthContext BuildAuthContext(optional_ptr<FileOpener> opener, const string &path
 		                 EnvOr("AZURE_TENANT_ID"), EnvOr("AZURE_FEDERATED_TOKEN_FILE"), EnvOr("IDENTITY_ENDPOINT"),
 		                 EnvOr("AZURE_CONFIG_DIR")});
 		AuthContext auth;
+		auth.scope = scope_of_query;
 		auth.tokens = make_shared_ptr<ChainTokenSource>(credential_fp, login_endpoint, resource, mi_client_id);
 		auth.graph_endpoint = graph_endpoint;
 		auth.credential_fp = credential_fp;
@@ -1083,6 +1085,7 @@ AuthContext BuildAuthContext(optional_ptr<FileOpener> opener, const string &path
 	}
 	if (rest) {
 		AuthContext auth;
+		auth.scope = scope_of_query;
 		auth.tokens = tokens;
 		auth.graph_endpoint = graph_endpoint;
 		auth.credential_fp = credential_fp;
@@ -1094,6 +1097,7 @@ AuthContext BuildAuthContext(optional_ptr<FileOpener> opener, const string &path
 	}
 
 	AuthContext auth;
+	auth.scope = scope_of_query;
 	auth.tokens = tokens;
 	auth.graph_endpoint = graph_endpoint;
 	auth.drive_id = ResolveDriveId(secret, graph_endpoint, token, credential_fp, require_drive);
@@ -1110,13 +1114,13 @@ AuthContext GetAuthContext(optional_ptr<FileOpener> opener, const string &path, 
 	return BuildAuthContext(opener, path, require_drive, string(), nullptr);
 }
 
-shared_ptr<TokenSource> GetSharepointRestTokens(optional_ptr<FileOpener> opener, const string &path,
-                                                const string &host, bool &client_secret_app) {
+AuthContext GetSharepointRestAuth(optional_ptr<FileOpener> opener, const string &path, const string &host,
+                                  bool &client_secret_app) {
 	// A token goes only to a SharePoint host, never to one a caller made up.
 	if (host.empty() || !IsSharepointWebUrl("https://" + host + "/")) {
 		throw InvalidInputException("sharepoint: '%s' is not a SharePoint host", host);
 	}
-	return BuildAuthContext(opener, path, false, StringUtil::Lower(host), &client_secret_app).tokens;
+	return BuildAuthContext(opener, path, false, StringUtil::Lower(host), &client_secret_app);
 }
 
 ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string &path) {

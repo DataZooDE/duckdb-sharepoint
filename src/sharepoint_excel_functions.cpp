@@ -803,7 +803,7 @@ ExcelWriteGlobalState::~ExcelWriteGlobalState() {
 		return;
 	}
 	try {
-		GraphClient client(wb.auth);
+		GraphClient client(wb.auth, Urgency::CLEAN_UP);
 		client.WorkbookCall("POST", wb.item_id, "closeSession", "{}", session_id,
 		                    "workbook session for '" + wb.path + "'", true);
 	} catch (...) {
@@ -1025,7 +1025,7 @@ void ExcelWriteFinalize(ClientContext &context, FunctionData &bind_p, GlobalFunc
 			if (status != 404) {
 				break;
 			}
-			SleepBeforeRetry(attempt, 0);
+			client.Pause(attempt, 0);
 		}
 	});
 }

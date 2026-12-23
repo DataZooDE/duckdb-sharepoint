@@ -1288,7 +1288,7 @@ void FlushBatch(ListWriteGlobalState &g) {
 		}
 		if (!again.empty()) {
 			IncrementCounter(Counter::RETRY);
-			SleepBeforeRetry(attempt, retry_after);
+			client.Pause(attempt, retry_after);
 		}
 		todo = std::move(again);
 	}
@@ -1631,7 +1631,7 @@ unique_ptr<FunctionData> FilesBind(ClientContext &context, TableFunctionBindInpu
 					if (attempt >= kMaxBatchAttempts) {
 						throw IOException("sharepoint: reading %s: Graph kept throttling the metadata requests", what);
 					}
-					SleepBeforeRetry(attempt, retry_after);
+					client.Pause(attempt, retry_after);
 				}
 			}
 			for (auto &f : found) {

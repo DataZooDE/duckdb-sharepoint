@@ -2,7 +2,7 @@
 // files attached to a list's items. The list and its site are found through
 // Graph as read_sharepoint_list finds them; the attachments themselves come
 // from SharePoint's own REST API (Graph v1.0 has none), with a token for that
-// host from the same secret (GetSharepointRestTokens). Content is fetched
+// host from the same secret (GetSharepointRestAuth). Content is fetched
 // only when the content column is selected.
 #include "sharepoint_attachments_functions.hpp"
 #include "sharepoint_attachments.hpp"
@@ -32,7 +32,7 @@ constexpr idx_t kContentColumn = 3;
 
 struct AttachmentsBindData : public TableFunctionData {
 	SharepointSite site;
-	shared_ptr<TokenSource> tokens;
+	AuthContext rest;
 	bool client_secret_app = false;
 	vector<ListAttachment> attachments;
 };
@@ -53,7 +53,7 @@ string JsonField(const string &body, const char *key, const string &what) {
 //! SharePoint's answer to `path`, or an error that says what to do.
 string RestGet(AttachmentsBindData &data, const string &path, const string &what) {
 	string body;
-	const int status = SharepointRestGet(*data.tokens, data.site.host, path, body);
+	const int status = SharepointRestGet(data.rest, data.site.host, path, body);
 	if (status < 200 || status >= 300) {
 		throw IOException("sharepoint: %s: %s", what, ExplainSharepointRestError(status, body, data.client_secret_app));
 	}
@@ -103,7 +103,7 @@ unique_ptr<FunctionData> AttachmentsBind(ClientContext &context, TableFunctionBi
 		if (!SplitSiteWebUrl(web_url, data->site)) {
 			throw IOException("sharepoint: the site of %s is not on a SharePoint host ('%s')", what, web_url);
 		}
-		data->tokens = GetSharepointRestTokens(opener, SHAREPOINT_SCHEME, data->site.host, data->client_secret_app);
+		data->rest = GetSharepointRestAuth(opener, SHAREPOINT_SCHEME, data->site.host, data->client_secret_app);
 		string path = AttachmentItemsPath(data->site, list_id, item_id);
 		if (path.empty()) {
 			throw IOException("sharepoint: %s has an id that is not a GUID ('%s')", what, list_id);

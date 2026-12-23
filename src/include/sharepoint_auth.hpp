@@ -10,6 +10,8 @@ class FileOpener;
 
 namespace sharepoint {
 
+class RequestScope;
+
 // ---------------------------------------------------------------------------
 // Where a bearer token comes from. A file handle can outlive the token it was
 // opened with (a long scan, an ATTACHed database kept open for hours), so
@@ -33,6 +35,8 @@ public:
 // open, holds the token source and the drive it addresses.
 // ---------------------------------------------------------------------------
 struct AuthContext {
+	//! The query the requests are made for.
+	shared_ptr<RequestScope> scope;
 	//! Supplies `Authorization: Bearer <token>` for each request.
 	shared_ptr<TokenSource> tokens;
 	//! The Graph drive id (`b!...`) every path hangs off. Resolved from the
@@ -93,13 +97,13 @@ ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string
 //! browser URL under the same library, or a sharepoint:// path.
 string WebPathOf(const ResolvedPath &target, const string &root_relative);
 
-//! The secret in scope for `path`, as a token source for SharePoint's own
-//! REST API on `host` ("contoso.sharepoint.com"; #97: list attachments, which
-//! Graph has no API for). Same credentials, resource https://<host>.
+//! The secret in scope for `path`, for SharePoint's own REST API on `host`
+//! ("contoso.sharepoint.com"; #97: list attachments, which Graph has no API
+//! for). Same credentials, resource https://<host>; no drive.
 //! `client_secret_app` is set for PROVIDER client_credentials, whose app-only
 //! tokens that API refuses -- for the error message.
-shared_ptr<TokenSource> GetSharepointRestTokens(optional_ptr<FileOpener> opener, const string &path,
-                                                const string &host, bool &client_secret_app);
+AuthContext GetSharepointRestAuth(optional_ptr<FileOpener> opener, const string &path, const string &host,
+                                  bool &client_secret_app);
 
 //! True if any `sharepoint` secret exists at all (whatever its scope). Lets
 //! FileExists answer core's speculative probes with false when the extension

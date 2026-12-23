@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""A TLS connection that breaks must not end DuckDB.
+"""A TLS connection that breaks must not end DuckDB, nor hold it up.
 
 OpenSSL writes without MSG_NOSIGNAL, so a write into a closed connection raises
 SIGPIPE, which the DuckDB CLI does not ignore. Each case runs a stock CLI with
 the loadable extension and breaks one connection; the CLI has to survive and
-answer the next statement.
+answer the next statement. A server that falls silent must not outlast Ctrl-C.
+On the way, every request is looked at: a signed URL has to arrive byte for
+byte and without the token.
 
 This is a transport test, not a stand-in for Graph: the few canned replies only
 carry a request far enough to reach the connection that is broken. Graph
@@ -22,6 +24,7 @@ Usage:
 
 import json
 import os
+import signal
 import socket
 import ssl
 import struct
@@ -36,6 +39,8 @@ GRAPH = "graph.microsoft.com"
 STORAGE = "contoso.sharepoint.com"
 IDENTITY = "localhost"  # IDENTITY_ENDPOINT, the managed identity of App Service
 INSIDE = "BROKEN_TLS_TEST_NAMESPACE"
+# parameters neither sorted nor encoded the way an HTTP library would do it
+SIGNED = "/download?tempauth=v1.aa%2Fbb%3D%3D&z='1'&a=x%20y&c="
 
 
 def reset(conn):
@@ -45,7 +50,7 @@ def reset(conn):
 
 
 def read_request(conn):
-    """The request line's path, or None when the client has gone."""
+    """Path and header lines, or None when the client has gone."""
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = conn.recv(65536)
@@ -63,7 +68,7 @@ def read_request(conn):
         if not chunk:
             return None
         body += chunk
-    return lines[0].split(b" ")[1].decode()
+    return lines[0].split(b" ")[1].decode(), [line.decode() for line in lines[1:]]
 
 
 def reply(conn, status, body=b"", headers=()):
@@ -74,8 +79,10 @@ def reply(conn, status, body=b"", headers=()):
 class Server:
     """Answers for all four hosts on port 443 and breaks the ones `faulty` names."""
 
-    def __init__(self, cert, key, faulty, fault):
-        self.faulty, self.fault = faulty, fault
+    def __init__(self, cert, key, faulty, fault, content):
+        self.faulty, self.fault, self.content = faulty, fault, content
+        self.wrong = []  # requests that are not as they have to be
+        self.asked = threading.Event()  # the silent host has a request
         self.read = threading.Event()  # the file's bytes went out
         self.kept = []  # connections to Graph that the client keeps
         self.stop = threading.Event()
@@ -102,14 +109,17 @@ class Server:
                 reset(conn)
                 return
             while True:
-                path = read_request(conn)
-                if path is None:
+                request = read_request(conn)
+                if request is None:
                     return
+                path, headers = request
+                self.look(host, path, headers)
                 if broken and self.fault == "reset-while-awaited":
                     time.sleep(0.3)
                     reset(conn)
                     return
-                if broken and self.fault == "silent":  # never answer, never say goodbye
+                if broken and self.fault in ("silent", "interrupt"):  # never answer, never say goodbye
+                    self.asked.set()
                     self.stop.wait()
                     return
                 if host == GRAPH and conn not in self.kept:
@@ -118,18 +128,27 @@ class Server:
         except OSError:
             pass
 
+    def look(self, host, path, headers):
+        login = any(h.lower().startswith("authorization:") for h in headers)
+        if login != (host == GRAPH):
+            self.wrong.append(f"{'a' if login else 'no'} token in a request to {host}")
+        if host == STORAGE and path != SIGNED:
+            self.wrong.append(f"the signed URL arrived as {path}")
+
     def answer(self, conn, host, path):
         if host in (LOGIN, IDENTITY):
             reply(conn, "200 OK", json.dumps({"access_token": "invented-token", "expires_in": 3600,
                                               "expires_on": str(int(time.time()) + 3600)}).encode())
         elif host == GRAPH and "/content" in path:
-            reply(conn, "302 Found", headers=[f"Location: https://{STORAGE}/download"])
+            reply(conn, "302 Found", headers=[f"Location: https://{STORAGE}{SIGNED}"])
+        elif host == GRAPH and path.endswith("/createUploadSession"):
+            reply(conn, "200 OK", json.dumps({"uploadUrl": f"https://{STORAGE}{SIGNED}"}).encode())
         elif host == GRAPH:
-            reply(conn, "200 OK", json.dumps({"id": "item1", "name": "a.txt", "size": 14, "file": {},
+            reply(conn, "200 OK", json.dumps({"id": "item1", "name": "a.txt", "size": len(self.content), "file": {},
                                               "cTag": "c1", "eTag": "e1",
                                               "lastModifiedDateTime": "2026-01-01T00:00:00Z"}).encode())
         else:
-            reply(conn, "200 OK", b"invented bytes")
+            reply(conn, "200 OK", self.content)
             self.read.set()
 
     def drop_kept(self):
@@ -153,6 +172,11 @@ class Server:
 
 READ = "SELECT content FROM read_text('sharepoint://a.txt');\n"
 STILL = "SELECT 'still here';\n"
+WRITE = ("SET sharepoint_upload_chunk_bytes = 327680;\n"
+         "COPY (SELECT repeat('x', 1000) FROM range(3000)) TO 'sharepoint://big.csv';\n")
+CONTENT = b"invented bytes"
+#: a file that reads like a refusal of Graph is still a file
+LIKE_AN_ERROR = b'{"error":{"code":"activityLimitReached"}}'
 
 #: name -> (faulty host, fault, text the output must contain, longest run in seconds)
 CASES = {
@@ -166,14 +190,21 @@ CASES = {
     "graph-reset-after-handshake": (GRAPH, "reset-after-handshake", "failed at the transport layer", 60),
     "graph-kept-reset-then-query": (None, "kept", "invented bytes", 30),
     "graph-kept-reset-then-exit": (None, "kept", "invented bytes", 30),
-    "download-reset-while-awaited": (STORAGE, "reset-while-awaited", "from contoso.sharepoint.com", 60),
+    "download-reset-while-awaited": (STORAGE, "reset-while-awaited", "contoso.sharepoint.com", 60),
     "download-reset-after-handshake": (STORAGE, "reset-after-handshake", "contoso.sharepoint.com", 60),
+    "upload-reset-while-awaited": (STORAGE, "reset-while-awaited", "big.csv' failed after", 90),
+    "upload-reset-after-handshake": (STORAGE, "reset-after-handshake", "big.csv' failed after", 90),
+    "file-like-an-error": (None, "none", "activityLimitReached", 5),
+    # a CLI that reads from a pipe says nothing more after Ctrl-C and ends: it has to do so soon
+    "graph-silent-then-ctrl-c": (GRAPH, "interrupt", "", 10),
+    "download-silent-then-ctrl-c": (STORAGE, "interrupt", "", 10),
 }
 
 
 def run(cli, extension, work, ca, cert, key, name):
     faulty, fault, expected, limit = CASES[name]
-    env = {"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1"}
+    env = {"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1",
+           "DUCKDB_AGENT_MODE": "0"}  # else the CLI may add a line to every error
     if faulty == IDENTITY:
         env.update(IDENTITY_ENDPOINT=f"https://{IDENTITY}/msi", IDENTITY_HEADER="invented")
         provider = "PROVIDER credential_chain"
@@ -181,12 +212,12 @@ def run(cli, extension, work, ca, cert, key, name):
         provider = ("PROVIDER client_credentials, TENANT_ID 'contoso.onmicrosoft.com', "
                     "CLIENT_ID 'invented', CLIENT_SECRET 'invented'")
     setup = f"LOAD '{extension}';\nCREATE SECRET s (TYPE sharepoint, {provider}, DRIVE_ID 'drive1');\n"
-    server = Server(cert, key, faulty, fault)
+    server = Server(cert, key, faulty, fault, LIKE_AN_ERROR if name == "file-like-an-error" else CONTENT)
     started = time.time()
     try:
         cli_run = subprocess.Popen([cli, "-unsigned", "-no-init"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, env=env, cwd=work)
-        rest = setup + READ + STILL
+        rest = setup + (WRITE if name.startswith("upload") else READ) + STILL
         if fault == "kept":
             cli_run.stdin.write(setup + READ)
             cli_run.stdin.flush()
@@ -194,6 +225,13 @@ def run(cli, extension, work, ca, cert, key, name):
             time.sleep(1)
             server.drop_kept()
             rest = (READ if name.endswith("query") else "") + STILL
+        if fault == "interrupt":
+            cli_run.stdin.write(setup + READ)
+            cli_run.stdin.flush()
+            server.asked.wait(30)
+            time.sleep(0.5)
+            cli_run.send_signal(signal.SIGINT)
+            rest = STILL
         try:
             output, _ = cli_run.communicate(rest, timeout=90)
         except subprocess.TimeoutExpired:
@@ -205,12 +243,16 @@ def run(cli, extension, work, ca, cert, key, name):
     problems = []
     if cli_run.returncode < 0:
         problems.append(f"DuckDB was killed by signal {-cli_run.returncode}")
-    if "still here" not in output:
+    if fault == "interrupt":
+        if not server.asked.is_set():
+            problems.append("the silent host was never asked")
+    elif "still here" not in output:
         problems.append("the next statement was not answered")
     if expected not in output:
         problems.append(f"'{expected}' is missing from the output")
     if fault == "kept" and "Error" in output:  # the dropped connection is replaced, unnoticed
         problems.append("a statement failed")
+    problems += sorted(set(server.wrong))
     if took > limit:
         problems.append(f"took {took:.1f}s, limit {limit}s")
     print(f"{'FAIL' if problems else 'ok  '} {name} ({took:.1f}s)" + "".join(f"\n     {p}" for p in problems),
