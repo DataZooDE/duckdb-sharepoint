@@ -766,7 +766,8 @@ SELECT * FROM read_csv('sharepoint://Shared/report.csv');
 The sign-in runs once, on first use. The refresh token is then stored in the
 secret (on disk for a `PERSISTENT` one, redacted in `duckdb_secrets()`) and
 refreshed silently from then on. `sharepoint_device_code_timeout_seconds`
-bounds the wait. Pass `REFRESH_TOKEN` to skip the sign-in entirely, e.g. with
+bounds the wait. The browser sign-in waits for five minutes. Ctrl-C ends both.
+Pass `REFRESH_TOKEN` to skip the sign-in entirely, e.g. with
 a token from `make delegated_login`, which writes it to the git-ignored
 `.env.sharepoint.delegated` and never to the terminal.
 
@@ -840,9 +841,21 @@ SELECT * FROM sharepoint_stats();   -- token_request, stat, read_range, list_pag
 
 Graph throttles SharePoint aggressively. Every call is retried with jittered
 exponential backoff (500 ms → 20 s, honouring `Retry-After`), and the
-`throttled` / `retries` counters show it happening. Requests that must not
+`throttled` / `retries` counters show it happening. A pause that Graph asks
+for holds back all requests of the same login. Requests that must not
 run twice, such as adding rows to a table or creating list items, are
-re-sent only when Graph refused them, never after an ambiguous failure.
+re-sent only when Graph refused them. After an ambiguous failure, the error
+says that the write may have been applied.
+
+DuckDB's log shows each request, without tokens and without the values in its
+query:
+
+```sql
+CALL enable_logging('HTTP', storage = 'memory');
+SELECT * FROM read_csv('sharepoint://Shared/report.csv');
+SELECT message FROM duckdb_logs WHERE type = 'HTTP';
+```
+
 Errors carry Graph's own error code, e.g. `HTTP 409 (conflict,
 nameAlreadyExists): …`. They raise `PermissionException` for a 403 and
 `InvalidInputException` for a 400.
@@ -899,6 +912,10 @@ credentials elsewhere. Access tokens are held in memory only. Refresh tokens
 are stored only in a `PERSISTENT` secret, in DuckDB's secret directory (see
 [Authentication](#authentication)). Telemetry never includes your data,
 paths, table or list names, or SQL.
+
+`SET enable_external_access = false` stops every request to Microsoft: files,
+functions, `COPY` and attached sites. Files below `allowed_directories` or in
+`allowed_paths` stay reachable. It does not cover the telemetry event at load.
 
 ## How it works
 

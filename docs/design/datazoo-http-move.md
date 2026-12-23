@@ -1,6 +1,6 @@
 # Moving duckdb-sharepoint to datazoo-http
 
-Status: proposed. The questions of section 9 are open. No code has been changed.
+Status: done, as recommended in section 9. Not yet run against Microsoft. What it looks like now: `docs/hld.md`, section 22.
 
 `datazoo-http` is the renamed `datazoo-oauth2`. It now has an HTTP core (`datazoo::http`), the DuckDB side of it
 (`http_duckdb`) and token grants (`datazoo::oauth2`). This extension has three HTTP senders of its own: a client per thread for

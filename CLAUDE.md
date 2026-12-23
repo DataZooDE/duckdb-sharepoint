@@ -15,10 +15,13 @@ answered here, that repo's `CLAUDE.md` and code are the reference.
    credentials they skip cleanly (`require-env`), so `make test` stays green
    locally; `make test_live` fails loudly when credentials are absent (CI).
 
+A local server may break connections (`scripts/test_broken_tls.py`); it never
+stands for Microsoft's behaviour.
+
 `make test` runs BOTH layers. A task is done when the live SQL test for it
 passes against a real tenant.
 
-## The C++17 / picojson / httplib gotchas
+## The C++17 / picojson / HTTP gotchas
 
 Inherited wholesale from gdrive — see `extension_config.cmake` and
 `CMakeLists.txt` comments:
@@ -26,7 +29,9 @@ Inherited wholesale from gdrive — see `extension_config.cmake` and
   split on Linux; MSVC `fmt` inline variables otherwise).
 - Define `PICOJSON_USE_INT64` project-wide (else parsed numbers are doubles —
   an ODR trap, not a preference).
-- Use DuckDB's bundled `duckdb_httplib_openssl`, not a separate vcpkg dep.
+- Every request goes through `datazoo-http` (`sharepoint_http.hpp`), never through
+  httplib or OpenSSL directly: it keeps a dropped connection from ending DuckDB,
+  ends waits on Ctrl-C and obeys `enable_external_access`.
 
 ## Secrets
 

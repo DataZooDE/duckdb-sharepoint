@@ -127,18 +127,14 @@ newest rotated token per fingerprint (every later mint presents it, never a
 superseded one), and `GetAuthContext` writes it back through the same guarded
 write-back (best effort: a statement never fails because of it). A secret thus
 stays usable past the first token's 90-day window as long as it is used.
-Transport: the `/devicecode` and code-redemption POSTs go through the raw TLS
-transport (`sharepoint_preauth.cpp`: one deadline, SNI + certificate-hostname
-verification armed or fail closed, bounded body). The refresh grant uses the
-existing `PostToken` (httplib, no redirects) shared with client credentials.
+Transport: all token requests go through `datazoo-http` (§22), without following
+redirects.
 
-Reuse: `datazoo-oauth2` is a submodule pinned at the same commit as gdrive
-(`91c18f9`). Its loopback server, browser launcher, PKCE/state generators and
-`BuildAuthorizationUrlPure` are used as-is; its `OAuth2FlowV2::ExecuteFlow` is
-not, because it redeems the code over its own httplib client (outside the
-pre-auth transport rules) and it has no device-code grant — RFC 8628 is not in
-the library. The pure parts (request bodies, reply classification, polling
-interval, messages) are `sharepoint_delegated.cpp`, covered by Catch2.
+Reuse: the browser launcher, the listener for the redirect, PKCE and state, the
+grants and the token cache are those of the `datazoo-http` submodule. RFC 8628
+is not in the library: the device-code poll is `sharepoint_delegated_flow.cpp`.
+The pure parts (scopes, reply classification, polling interval, messages) are
+`sharepoint_delegated.cpp`, covered by Catch2.
 
 Errors are classified from Entra's `error` + first `error_codes` entry, never
 the description: `authorization_pending`/`slow_down` keep polling;
@@ -285,9 +281,8 @@ sessions", a Conditional Access change, or 90 days without any redemption.
    and `ci_tools_version` both the v1.4-andium commit `1f04702`).
 2. ~~**Resumable upload session** (`PutContent`, large-file branch).~~
    **Implemented (2026-08-05); verified live 2026-10-10.** After
-   `createUploadSession`, the `uploadUrl` is split into origin + path
-   (`SplitAbsoluteUrl`) and driven by its own httplib client with **no** auth
-   header. Chunks are `NormalizeUploadChunkSize`d down to a 320-KiB multiple,
+   `createUploadSession`, the `uploadUrl` is sent as it is and with
+   **no** auth header. Chunks are `NormalizeUploadChunkSize`d down to a 320-KiB multiple,
    each PUT carries a `Content-Range`; 202 advances, and a transport/5xx/429
    failure resumes from the session's `nextExpectedRanges` (`ParseRangeStart`,
    `QueryUploadSession`) for up to `kMaxUploadChunkRetries` attempts. The
@@ -339,7 +334,7 @@ sessions", a Conditional Access change, or 90 days without any redemption.
      the list to a never-matching sentinel (`set ignore_error_messages
      __sharepoint_never_ignore__`) so failures fail.
 6. **`authorization_code` / `device_code`** delegated providers via the
-   `datazoo-oauth2` submodule. **Implemented (2026-10-14), §5.1.** Proven live
+   `datazoo-http` submodule. **Implemented (2026-10-14), §5.1.** Proven live
    so far: the real `/devicecode` request + RFC 8628 polling and the delegated
    refresh-error path (app-only app registration). *Open:* the end-to-end user
    round trip (`sharepoint_delegated.live.template`, `e2e/tests/test_delegated.py`)
@@ -353,10 +348,8 @@ sessions", a Conditional Access change, or 90 days without any redemption.
    `SHAREPOINT_USER_REFRESH_TOKEN` is rotated weekly by
    `RotateRefreshToken.yml` (§5.2), once `SECRETS_ROTATION_TOKEN` exists in
    the `secrets-rotation` environment.
-6b. **DNS is not bounded by the pre-auth transport's deadline.** Connect,
-   handshake, send and receive are; `getaddrinfo` inside `BIO_do_connect`
-   blocks for the OS resolver timeout. Bounding it needs a resolver thread.
-   *Open (crew round 4, F8; low).*
+6b. **DNS and the deadline.** The caller no longer waits for the resolver: the
+   request runs on a thread of its own, and a cancelled one is left behind.
 6a. ~~**Streaming writes.**~~ **Implemented and verified live 2026-10-14**
    (crew round 3, F6). The write handle holds a pure `ChunkedUploadBuffer`
    (`sharepoint_upload.*`, Catch2-tested) of at most one chunk. A file that
@@ -411,10 +404,9 @@ each guarded by a test so it is not rediscovered:
   Translate=false&tempauth=..&ApiVersion=2.0`; the upload session's
   `uploadUrl` has the same shape. SharePoint validates the query string AS
   SENT: re-encoding it is fine, but **any reordering is a 401**. cpp-httplib
-  0.27 (bundled with DuckDB 1.5) parses every request query into a key-sorted
-  `std::multimap` and re-serialises it, with no option to opt out, so these
-  URLs go through `sharepoint_preauth.cpp` (raw TLS, verbatim target) instead.
-  DuckDB 1.4's httplib 0.14 sent paths verbatim. The download host also accepts
+  0.27 (bundled with DuckDB 1.5) parses a request query into a key-sorted
+  `std::multimap` and re-serialises it; `datazoo-http` sends the target as
+  written. The download host also accepts
   the request with or without the Graph bearer; we never send it there.
 - **The download host is not reachable with a Graph token directly** —
   `/_api/v2.x/drives/.../content` on the tenant host is a 401 for a
@@ -502,7 +494,7 @@ Found while building streaming writes (2026-10-14):
   work**: it needs a host source independent of that reply (the drive's
   `webUrl` comes from the same Graph reply, so it adds nothing), i.e. an
   admin-scoped setting, never a session setting.
-  The sender's URL splitter (`SplitAbsoluteUrl` + `SplitHttpsOrigin`) and the
+  The sender's URL parser (`datazoo::http::ParseUrl`) and the
   allow-list both end the authority at the first `/`, `?` or `#`; a Catch2
   case asserts that for every allowed URL the sender reaches exactly the
   checked host on 443. The refusal text (`UploadUrlRefusalMessage`) is pure
@@ -532,9 +524,8 @@ Residuals of streaming writes, accepted and recorded (crew review 2026-10-14):
 - **Lost commit reply**: recognised by size + a changed **cTag** (the content
   tag); a concurrent writer of exactly the same size in that window is the
   remaining ambiguity. A 200/201 commit is success whatever its body says.
-- **Memory**: the pending chunk is the only copy -- a chunk is written to the
-  TLS socket straight from it (`BuildRawHttpHead` + body), never copied into a
-  request string -- and it grows with what was written (a small file never
+- **Memory**: the pending chunk is the only copy -- a chunk is sent
+  straight from it (`body_source`), never copied into a request -- and it grows with what was written (a small file never
   allocates a whole chunk).
 - **Seek on a write handle** to anywhere but the current position throws and
   marks the write failed (nothing is published). No DuckDB writer is known to
@@ -749,9 +740,9 @@ COPY (SELECT ...) TO 'Finance/plan.xlsx' (FORMAT excel_range, RANGE 'Out!B2');  
   sheet's used range (`ExcelClearRegion`, pure), so a shorter rewrite leaves
   no stale rows.
 - **Retries.** `rows/add`, `tables/add` and `worksheets/add` are not
-  idempotent: they are re-sent only after throttling (429/503: not applied),
+  idempotent: they are re-sent only after throttling (§22: not applied),
   never after a 5xx or a lost reply, which may have been applied and would
-  append the rows twice (`IsRetryableWhenNotIdempotent`). A range PATCH is
+  append the rows twice (`JudgeGraphReply`). A range PATCH is
   idempotent and retried like any read.
 
 ## 10. SharePoint lists: `read_sharepoint_list` (#49)
@@ -1133,12 +1124,32 @@ TO 'Orders' (FORMAT sharepoint_list);                                           
     may leave this mailbox out.
 - **Not yet.** `messages/delta`, attachments and sending mail.
 
-## Note: a broken TLS connection and SIGPIPE
+## 22. One way out: `datazoo-http`
 
-OpenSSL writes without MSG_NOSIGNAL. A request or a close_notify into a
-connection the peer has dropped raises SIGPIPE, which the DuckDB CLI does not
-ignore: it exits without a message. Every TLS connection of the extension
-therefore holds SIGPIPE back in the calling thread while it is in use and while
-it is freed (`src/include/sharepoint_tls.hpp`; macOS: SO_NOSIGPIPE), never with
-a process-wide handler. That includes the kept Graph connections, which are
-freed at thread exit. `scripts/test_broken_tls.py` breaks each one.
+Every request (Graph, signed URLs, SharePoint REST, tokens, managed identity)
+goes through the `datazoo-http` submodule. `sharepoint_wire.*` holds the
+connection pool, governor and token cache of the process; `sharepoint_http.*`
+says what a request of this extension looks like. The reasons for each choice
+are in [design/datazoo-http-move.md](design/datazoo-http-move.md).
+
+- **What is sent again** is decided by the pure `JudgeGraphReply`. Reads and
+  repeatable writes: after a throttled or 5xx reply (not 501, 507) or a broken
+  connection. A single write (new rows, a new page): only if Graph refused it,
+  that is 429, or 503 with `Retry-After` or a throttling code. After a bare 503
+  or a lost reply the error says that it may have been applied. Parts of a
+  `$batch` follow the same rule.
+- **Throttling** holds back all requests with the same login, not just the one.
+- **Ctrl-C** ends a read, a pause, a sign-in and the wait for a block another
+  thread loads. A single write already sent is waited for. A running `az` is
+  not ended.
+- **`enable_external_access = false`** refuses every request, before a token.
+  Paths that DuckDB lets through (`allowed_directories`, `allowed_paths`) keep
+  working in the file system and in functions that name a file.
+- **Signed URLs** end after 300 s without data; a slow transfer that moves is
+  not cut off.
+- **DuckDB's HTTP log** has an entry per try: address without the query's
+  values, no headers, sharing ids redacted.
+- **A broken TLS connection.** OpenSSL raises SIGPIPE on a write into a
+  connection the peer has dropped, which ends the DuckDB CLI. The library sends
+  on threads that block the signal. `scripts/test_broken_tls.py` breaks each
+  kind of connection in a stock CLI.

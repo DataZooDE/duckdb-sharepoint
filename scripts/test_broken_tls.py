@@ -177,6 +177,7 @@ class Server:
 
 
 READ = "SELECT content FROM read_text('sharepoint://a.txt');\n"
+SHARED = f"SELECT content FROM read_text('https://{STORAGE}/:t:/s/Team/EaInvented?e=x');\n"
 STILL = "SELECT 'still here';\n"
 WRITE = ("SET sharepoint_upload_chunk_bytes = 327680;\n"
          "COPY (SELECT repeat('x', 1000) FROM range(3000)) TO 'sharepoint://big.csv';\n")
@@ -205,7 +206,7 @@ CASES = {
     "upload-reset-while-awaited": (STORAGE, "reset-while-awaited", "big.csv' failed after", 90),
     "upload-reset-after-handshake": (STORAGE, "reset-after-handshake", "big.csv' failed after", 90),
     "refresh-token": (None, "none", "invented bytes", 5),
-    # the values of a signed URL and the token stay out of DuckDB's log
+    # the values of a signed URL, a sharing link and the token stay out of DuckDB's log
     "http-log": (None, "none", f"https://{STORAGE}/download?tempauth=redacted&z=redacted", 5),
     # no connection at all, not even for a token
     "no-external-access": (None, "none", "Microsoft 365 cannot be reached", 5),
@@ -239,7 +240,7 @@ def run(cli, extension, work, ca, cert, key, name):
                                    stderr=subprocess.STDOUT, text=True, env=env, cwd=work)
         rest = setup + (WRITE if name.startswith("upload") else READ) + STILL
         if name == "http-log":
-            rest = ("CALL enable_logging('HTTP', storage='memory');\n" + setup + READ +
+            rest = ("CALL enable_logging('HTTP', storage='memory');\n" + setup + READ + SHARED +
                     ".mode list\nSELECT message FROM duckdb_logs WHERE type = 'HTTP';\n" + STILL)
         if name == "no-external-access":
             rest = setup + "SET enable_external_access = false;\nSELECT * FROM sharepoint_sites();\n" + STILL
@@ -278,7 +279,7 @@ def run(cli, extension, work, ca, cert, key, name):
     if fault == "kept" and "Error" in output:  # the dropped connection is replaced, unnoticed
         problems.append("a statement failed")
     if name == "http-log":
-        problems += [f"the log contains {secret}" for secret in ("v1.aa", "x%20y", "invented-token", "invented secret")
+        problems += [f"the log contains {secret}" for secret in ("v1.aa", "x%20y", "invented-token", "invented secret", "u!")
                      if secret in output.split("Success")[-1]]
     if name == "no-external-access" and server.connections:
         problems.append(f"{server.connections} connections were opened")
