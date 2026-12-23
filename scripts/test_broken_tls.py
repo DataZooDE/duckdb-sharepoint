@@ -180,7 +180,7 @@ READ = "SELECT content FROM read_text('sharepoint://a.txt');\n"
 SHARED = f"SELECT content FROM read_text('https://{STORAGE}/:t:/s/Team/EaInvented?e=x');\n"
 STILL = "SELECT 'still here';\n"
 WRITE = ("SET sharepoint_upload_chunk_bytes = 327680;\n"
-         "COPY (SELECT repeat('x', 1000) FROM range(3000)) TO 'sharepoint://big.csv';\n")
+         "COPY (SELECT repeat('x', 1000) FROM range(3000)) TO 'sharepoint://out/big.csv';\n")
 CONTENT = b"invented bytes"
 FORM = {"client_id": "invented", "client_secret": "invented secret&+", "grant_type": "client_credentials",
         "scope": f"https://{GRAPH}/.default"}
