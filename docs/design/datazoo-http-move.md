@@ -165,11 +165,12 @@ there and a second check would break `allowed_directories`. This is a **breaking
 | HTTP log | empty | filled |
 | Page after a browser sign-in | today's text | the library's page |
 
-The query change needs the live tests. Graph should accept both spellings, but I did not check that. A raw space or control character
+The live tests pass with the new query encoding, so Graph accepts it. A raw space or control character
 is refused by the library, so a test runs every path builder through that check.
 
 **Stays, pinned by tests first:** error texts with Graph's code, the permission and input exceptions for 403 and 400, the counters
 of `sharepoint_stats()` and what they count, the settings, 404 as "no file", one new token after 401.
+One exception: a pasted `ACCESS_TOKEN` that is refused is not sent a second time, so `auth_refresh` stays 0.
 
 **DuckDB 2.0 and memory of `COPY`.** The growth described for PR 136 comes from DuckDB's queue of finished blocks in front of the
 file system, not from this extension. The move does not change it. The README's `SET async_threads = 0` stays. Peak memory
