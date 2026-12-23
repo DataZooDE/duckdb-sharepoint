@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -63,20 +64,30 @@ public:
 	//! once (single-flight per block). `fetch` only ever sees whole-block ranges.
 	//! A fetch that throws (or returns the wrong length) caches nothing and
 	//! propagates. The block size is folded into the key internally.
+	//! `check` is asked while another thread fetches a block that this read needs
+	//! too; what it throws ends the wait.
 	void Read(const std::string &key_prefix, uint64_t block_size, uint64_t file_size, uint64_t offset,
-	          uint64_t len, char *out, const Fetch &fetch);
+	          uint64_t len, char *out, const Fetch &fetch, const std::function<void()> &check = nullptr);
 
 	//! Current resident bytes -- for tests and introspection.
 	uint64_t ResidentBytes();
 
 private:
-	//! A cached block. `load_mtx` serialises the one-time fill so concurrent
-	//! readers of the same block share a single fetch.
+	//! A cached block. One reader fills it, once; the others wait and share it.
 	struct Block {
-		std::mutex load_mtx;
-		bool loaded = false; // guarded by load_mtx
-		std::string data;    // written once under load_mtx, then read-only
+		//! True: the caller has to fill `data` and call Release. False: it is
+		//! filled. Waits while another thread fills it, asking `check`.
+		bool Claim(const std::function<void()> &check);
+		void Release(bool loaded);
+
+		std::string data; // written by the one that claimed it, then read-only
 		bool accounted = false; // guarded by the cache's mtx: counted in resident_bytes, evictable
+
+	private:
+		enum class State { EMPTY, LOADING, LOADED };
+		std::mutex lock;
+		std::condition_variable changed;
+		State state = State::EMPTY; // guarded by lock
 	};
 
 	std::shared_ptr<Block> AcquireBlock(const std::string &key);

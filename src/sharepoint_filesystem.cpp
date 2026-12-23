@@ -379,7 +379,8 @@ void SharepointFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_byt
 			                      (unsigned long long)chunk.size());
 		    }
 		    return chunk;
-	    });
+	    },
+	    [&auth] { auth.scope->Check(); });
 }
 
 int64_t SharepointFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {

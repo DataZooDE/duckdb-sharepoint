@@ -5,11 +5,11 @@
 #include "sharepoint_errors.hpp"
 #include "sharepoint_glob.hpp"
 #include "sharepoint_identity.hpp"
-#include "sharepoint_rawhttp.hpp"
 #include "sharepoint_upload.hpp"
 #include "sharepoint_uri.hpp"
 #include "sharepoint_version.hpp"
 
+#include <chrono>
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <cctype>
@@ -1084,4 +1084,43 @@ TEST_CASE("GlobItems also returns the folders a pattern matches", "[glob]") {
 	REQUIRE(Sorted(GlobItems({"**", "*.parquet"}, list)) == Sorted(GlobFiles({"**", "*.parquet"}, list)));
 	// GlobFiles is unchanged: files only.
 	REQUIRE(Sorted(GlobFiles({"Finance", "*"}, list)) == std::vector<std::string> {"Finance/summary.parquet"});
+}
+
+TEST_CASE("a read that waits for another thread's fetch can be stopped", "[blockcache]") {
+	SharepointBlockCache cache;
+	std::atomic<bool> fetching {false}, go_on {false};
+	std::thread slow([&] {
+		char out[4];
+		cache.Read("f", 4, 4, 0, 4, out, [&](uint64_t, uint64_t) {
+			fetching = true;
+			// as long as it takes, but not for ever if the test fails
+			for (int i = 0; i < 300 && !go_on; i++) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			return std::string("data");
+		});
+	});
+	while (!fetching) {
+		std::this_thread::yield();
+	}
+	bool own_fetch = false;
+	char out[4];
+	const auto start = std::chrono::steady_clock::now();
+	auto stopped = [&] {
+		cache.Read(
+		    "f", 4, 4, 0, 4, out,
+		    [&](uint64_t, uint64_t) {
+			    own_fetch = true;
+			    return std::string("data");
+		    },
+		    [] { throw std::logic_error("stopped"); });
+	};
+	CHECK_THROWS_AS(stopped(), std::logic_error);
+	CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+	CHECK_FALSE(own_fetch);
+	go_on = true;
+	slow.join();
+	// the fetch itself was not harmed
+	cache.Read("f", 4, 4, 0, 4, out, [&](uint64_t, uint64_t) -> std::string { throw std::logic_error("not cached"); });
+	CHECK(std::string(out, 4) == "data");
 }
