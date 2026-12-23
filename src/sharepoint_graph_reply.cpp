@@ -42,9 +42,7 @@ ReplyJudgement JudgeGraphReply(int http_status, bool names_a_pause, const std::s
 	const auto code = GraphErrorCode(body);
 	switch (ClassifyGraphError(http_status, code)) {
 	case GraphErrorKind::THROTTLED: {
-		// A 503 with nothing of Graph in it may come from a gateway that gave up
-		// waiting, after Graph has acted.
-		const bool bare = http_status == 503 && !names_a_pause && ClassifyGraphError(400, code) != GraphErrorKind::THROTTLED;
+		const bool bare = IsBareUnavailable(http_status, names_a_pause, code);
 		return {bare ? ReplyVerdict::FAILED : ReplyVerdict::REFUSED, true};
 	}
 	case GraphErrorKind::UNAUTHENTICATED:

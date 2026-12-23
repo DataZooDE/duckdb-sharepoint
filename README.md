@@ -351,7 +351,9 @@ COPY forecast TO 'Finance/plan.xlsx' (FORMAT excel_table, TABLE 'Forecast', OVER
 ```
 
 A `COPY` that fails part-way leaves the workbook in place. There is no
-rollback: rows already sent before the error stay written.
+rollback: rows already sent before the error stay written. If the network is
+down when it ends, the workbook may stay locked for some minutes, until Graph
+ends the session by itself.
 
 Dates, timestamps and times are written with a date format, so they read back
 typed. Text stays text: `=1+1` doesn't become a formula, and `00123` doesn't
@@ -471,6 +473,7 @@ own API. That API does **not** accept a client secret: use a certificate
 needs a permission of the SharePoint API itself -- *Office 365 SharePoint
 Online* -> *Application* -> `Sites.Read.All` (or `Sites.Selected` with a
 grant) -- in addition to Graph's. Read-only: attachments can't be added.
+An attachment is held in memory whole; SharePoint allows up to 250 MB each.
 
 ### What's in a library: `read_sharepoint_files`
 
@@ -867,6 +870,15 @@ nameAlreadyExists): …`. They raise `PermissionException` for a 403 and
   a 373 MiB `COPY` peaks at about 120 MiB RSS. The file is published only when
   it is closed: an overwritten file keeps its old content until then, and a
   write that fails part-way publishes nothing.
+- **A `COPY` that fails or is stopped** (Ctrl-C, `max_execution_time`) removes
+  the files it had finished, which takes a moment if there are many. Without a
+  connection it gives up after half a minute, and they stay.
+- **Replacing a file in the library's root on DuckDB 1.5.6.** `COPY … TO
+  'sharepoint://report.csv'` fails with *Cannot open file
+  "sharepoint:/tmp_report.csv"* if the file exists: DuckDB 1.5.6 builds a wrong
+  name for its temporary file. Add `USE_TMP_FILE false`, or use a folder.
+- **Answers over 512 MiB** are refused, so that no answer fills the memory.
+  Files are read in blocks and are not affected.
 - **Memory on DuckDB 2.0.** The 120 MiB figure is for DuckDB v1.5.6. DuckDB 2.0
   writes `COPY` output through a new asynchronous writer that queues data faster
   than an upload drains it, so peak memory grows with the file: a 124 MiB `COPY`

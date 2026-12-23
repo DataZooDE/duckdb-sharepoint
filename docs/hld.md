@@ -1138,10 +1138,26 @@ are in [design/datazoo-http-move.md](design/datazoo-http-move.md).
   that is 429, or 503 with `Retry-After` or a throttling code. After a bare 503
   or a lost reply the error says that it may have been applied. Parts of a
   `$batch` follow the same rule.
+  A failed TLS handshake is repeated for every request, as nothing was sent;
+  a refused certificate never is.
+- **The commit of an upload** hands every failure back to its loop, also that of
+  a kept connection. A repeat the loop did not know of made a commit that had
+  succeeded look like a failure: the second one got a 404. A 404 is always
+  checked against the file.
 - **Throttling** holds back all requests with the same login, not just the one.
 - **Ctrl-C** ends a read, a pause, a sign-in and the wait for a block another
   thread loads. A single write already sent is waited for. A running `az` is
   not ended.
+- **Cleaning up outlives the query.** DuckDB removes the files of a `COPY` that
+  failed while the query is marked as stopped, which it is after every error.
+  Those requests are sent all the same (`RequestScope::OutliveQuery`): 10 s
+  each, until the site has not answered for 30 s, and never with a sign-in.
+- **An attached database file** belongs to no query
+  (`RequestScope::LeaveQuery`). DuckDB opens it with the context of the
+  connection that attaches it, and every connection reads it. Its requests run
+  to their end and are logged for the database, without a connection id.
+- **An answer** may have 512 MiB (an attachment 250 MB); downloads, upload
+  replies and device codes have tighter limits of their own.
 - **`enable_external_access = false`** refuses every request, before a token.
   Paths that DuckDB lets through (`allowed_directories`, `allowed_paths`) keep
   working in the file system and in functions that name a file.

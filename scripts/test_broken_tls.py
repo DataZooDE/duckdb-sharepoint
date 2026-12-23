@@ -206,7 +206,8 @@ class Drive(Server):
     def answer(self, conn, host, method, path, headers, body):
         if host == LOGIN:
             self.tokens += 1
-            return reply(conn, "200 OK", json.dumps({"access_token": f"invented-{self.tokens}", "expires_in": 3600}).encode())
+            token = {"access_token": f"invented-{self.tokens}", "expires_in": 3600}
+            return reply(conn, "200 OK", json.dumps(token).encode())
         with self.lock:
             answer = (self.storage if host == STORAGE else self.graph)(method, path, headers, body)
         if host == STORAGE and self.name == "read-after-one-429":
@@ -264,7 +265,8 @@ class Drive(Server):
             put = "201 Created", self.item(key)
             return (put, "slow") if self.puts >= 4 and self.name != "copy-then-error" else put
         if "/content" in path:
-            return "302 Found", b"", f"Location: https://{STORAGE}{SIGNED}&item=" + path.split("/items/")[1].split("/")[0]
+            item = path.split("/items/")[1].split("/")[0]
+            return "302 Found", b"", f"Location: https://{STORAGE}{SIGNED}&item={item}"
         if method == "DELETE":
             self.files.pop(path.split("/")[-1], None)
             self.folders.discard(path.split("/")[-1])
@@ -352,9 +354,23 @@ DRIVE_CASES = {
     "copy-then-time-out": ("SET max_execution_time=700;\n" + PARTS, ["Error"],
                            [lambda d: d.puts >= 4, lambda d: not d.files], 20),
     # DuckDB calls a query interrupted after every error
-    "copy-then-error": ("SET partitioned_write_flush_threshold=100;\n" + PARTS.replace("range(400) t(i)", "range(200000) t(i) WHERE i < 199000 OR error('boom') IS NULL"), ["boom"],
+    "copy-then-error": ("SET partitioned_write_flush_threshold=100;\n" + PARTS.replace(
+        "range(400) t(i)", "range(200000) t(i) WHERE i < 199000 OR error('boom') IS NULL"), ["boom"],
                         [lambda d: d.puts >= 4, lambda d: not d.files], 40),
+    # the commit took effect, its answer was lost, and the session is gone: that is a success
+    "commit-reply-lost": (UPLOAD, [], [lambda d: d.commits == 2], 30),
     "answer-over-64-mib": ("SELECT count(*) AS sites FROM sharepoint_sites();\n", ["sites"], [], 30),
+    "read-one-failed-handshake": ("SELECT size FROM read_blob('sharepoint://a.txt');\n", ["size"],
+                                  [lambda d: d.alerts == 1], 20),
+    "upload-one-failed-handshake": (UPLOAD, [], [lambda d: d.alerts == 1, lambda d: d.committed], 30),
+    # a page is added, so it is not sent again when it may be there
+    "page-lost-reply": (PAGE, ["(it may or may not have been applied)"], [lambda d: d.pages == 1], 20),
+    "page-bare-503": (PAGE, ["HTTP 503 (unavailable) (it may or may not have been applied)"],
+                      [lambda d: d.pages == 1], 20),
+    "read-after-one-429": (  # alone when it is refused, then one of many
+        "SELECT octet_length(content) FROM read_blob('sharepoint://many/f1.bin');\nSET threads=16;\n"
+        "SELECT count(*) FROM read_csv('sharepoint://many/*.bin', header=false, "
+        "auto_detect=false, columns={'a': 'INT'});\n", ["128"], [lambda d: d.downloads == 65], 8),
     "one-new-token": ("SELECT size FROM read_blob('sharepoint://a.txt');\n", ["size"],
                       [lambda d: d.tokens == 2, lambda d: d.tokens_used.count("invented-1") == 2], 20),
     "no-external-access-after-prepare": (
@@ -397,13 +413,15 @@ def run_drive(cli, extension, work, ca, cert, key, name):
     if not name.endswith("ctrl-c") and "still here" not in output:
         problems.append("the next statement was not answered")
     problems += [f"'{text}' is missing from the output" for text in texts if text not in output]
-    if not name.endswith("ctrl-c") and not any(t in str(texts) for t in ("Error", "applied", "disabled", "boom")) and "Error" in output:
+    may_fail = name.endswith("ctrl-c") or any(t in str(texts) for t in ("Error", "applied", "disabled", "boom"))
+    if not may_fail and "Error" in output:
         problems.append("a statement failed")
     problems += [f"check {i + 1} of what the server saw is false" for i, fact in enumerate(facts) if not fact(server)]
     problems += sorted(set(server.wrong))
     if took > limit:
         problems.append(f"took {took:.1f}s, limit {limit}s")
-    print(f"{'FAIL' if problems else 'ok  '} {name} ({took:.1f}s)" + "".join(f"\n     {p}" for p in problems), flush=True)
+    print(f"{'FAIL' if problems else 'ok  '} {name} ({took:.1f}s)" + "".join(f"\n     {p}" for p in problems),
+          flush=True)
     if problems:
         print(f"files left: {len(server.files)}, folders: {server.folders}\n{output[-1500:]}")
     return not problems
@@ -416,7 +434,8 @@ statement ok con1
 SET sharepoint_block_size_bytes = 0;
 
 statement ok con1
-CREATE SECRET s (TYPE sharepoint, PROVIDER client_credentials, TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID 'invented', CLIENT_SECRET 'invented secret&+', DRIVE_ID 'drive1');
+CREATE SECRET s (TYPE sharepoint, PROVIDER client_credentials, TENANT_ID 'contoso.onmicrosoft.com',
+    CLIENT_ID 'invented', CLIENT_SECRET 'invented secret&+', DRIVE_ID 'drive1');
 
 statement ok con1
 ATTACH 'sharepoint://db.duckdb' AS remote (READ_ONLY);
@@ -451,12 +470,13 @@ def run_attached(cli, extension, work, ca, cert, key, name):
     script = os.path.join(work, "test/sql/attached.test")
     with open(script, "w") as out:
         out.write(ATTACHED)
+    env = {"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1"}
     server = Drive(cert, key, name)
     with open(database, "rb") as data:
         server.database = data.read()
     try:
-        done = subprocess.run([unittest, "--test-dir", work, "test/sql/attached.test"], capture_output=True, text=True, timeout=90, cwd=work,
-                              env={"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1"})
+        done = subprocess.run([unittest, "--test-dir", work, "test/sql/attached.test"], capture_output=True,
+                              text=True, timeout=90, cwd=work, env=env)
     finally:
         server.close()
     good = done.returncode == 0 and "All tests passed" in done.stdout
@@ -586,7 +606,10 @@ def main():
         ca, cert, key = certificates(work)
         redirect_names(work, ca)
         names = sys.argv[3:] or [*CASES, *DRIVE_CASES, "attached-file-of-another-connection"]
-        results = [(run if name in CASES else run_drive if name in DRIVE_CASES else run_attached)(cli, extension, work, ca, cert, key, name) for name in names]
+        results = []
+        for name in names:
+            how = run if name in CASES else run_drive if name in DRIVE_CASES else run_attached
+            results.append(how(cli, extension, work, ca, cert, key, name))
     sys.exit(0 if all(results) else 1)
 
 

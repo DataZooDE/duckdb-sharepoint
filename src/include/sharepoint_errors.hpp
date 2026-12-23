@@ -53,11 +53,16 @@ const char *GraphErrorKindName(GraphErrorKind kind);
 enum class GraphExceptionType { IO, PERMISSION, INVALID_INPUT };
 GraphExceptionType ExceptionTypeFor(GraphErrorKind kind);
 
+//! A 503 that neither names a pause nor carries one of Graph's throttling codes:
+//! a gateway may send it after Graph has acted.
+bool IsBareUnavailable(int http_status, bool names_a_pause, const std::string &graph_error_code);
+
 //! One-line exception text: "sharepoint: <op> failed: HTTP <status> (<kind>[,
 //! <graph code>])[: <graph message>]". Graph's message is single-lined and
 //! truncated; it never carries credentials (Graph does not echo tokens).
+//! `names_a_pause`: the reply has a Retry-After.
 std::string FormatGraphError(const std::string &op, int http_status, const std::string &graph_error_code,
-                             const std::string &graph_message);
+                             const std::string &graph_message, bool names_a_pause = false);
 
 // ---------------------------------------------------------------------------
 // Retry policy, as in the sibling gdrive: up to kMaxGraphAttempts attempts per

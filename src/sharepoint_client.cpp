@@ -44,10 +44,12 @@ bool Success(const http::Attempt &a) {
 // Throw the DuckDB exception type the error's kind maps to, with Graph's code
 // and message: "403 accessDenied" reads very differently from "HTTP 403".
 // `note` follows the text.
-[[noreturn]] void ThrowGraph(const string &op, int status, const string &body, const char *note = "") {
+[[noreturn]] void ThrowGraph(const string &op, const http::Attempt &a, const char *note = "") {
+	const int status = a.response.status;
 	string code, message;
-	ParseGraphError(body, code, message);
-	const string text = FormatGraphError(op, status, code, message) + note;
+	ParseGraphError(a.response.body, code, message);
+	const bool names_a_pause = !a.response.Header("retry-after").empty();
+	const string text = FormatGraphError(op, status, code, message, names_a_pause) + note;
 	switch (ExceptionTypeFor(ClassifyGraphError(status, code))) {
 	case GraphExceptionType::PERMISSION:
 		throw PermissionException(text);
@@ -61,13 +63,12 @@ bool Success(const http::Attempt &a) {
 //! A write onto a folder's name: Graph refuses it (501 "Cannot upload content
 //! to an item representing a folder" for an upload, verified 2026-11-07) --
 //! say so in the reader's words, not Graph's server-error ones.
-[[noreturn]] void ThrowUploadError(const string &op, const string &root_relative_path, int status,
-                                   const string &body) {
-	if (status == 501 && body.find("representing a folder") != string::npos) {
+[[noreturn]] void ThrowUploadError(const string &op, const string &root_relative_path, const http::Attempt &a) {
+	if (a.response.status == 501 && a.response.body.find("representing a folder") != string::npos) {
 		throw IOException("sharepoint: cannot write to 'sharepoint://%s': it is a folder, not a file",
 		                  root_relative_path.c_str());
 	}
-	ThrowGraph(op, status, body);
+	ThrowGraph(op, a);
 }
 
 //! The body of a request straight from the caller's memory, which has to stay
@@ -132,7 +133,7 @@ constexpr std::size_t kUploadReplyMaxBytes = 1 << 20;
 bool WorthRepeating(const http::Attempt &a) {
 	if (!a.Answered()) {
 		return a.failure == http::Failure::RESOLVE || a.failure == http::Failure::CONNECT ||
-		       a.failure == http::Failure::SEND || a.failure == http::Failure::RECEIVE;
+		       (a.failure == http::Failure::TLS && !a.distrusted) || a.failure == http::Failure::SEND || a.failure == http::Failure::RECEIVE;
 	}
 	const auto judged = JudgeGraphReply(a.response.status, false, a.response.body);
 	return a.response.status != 401 && judged.verdict != ReplyVerdict::FINAL; // a new token would change nothing
@@ -232,7 +233,7 @@ DriveItemMeta GraphClient::StatByPath(const string &root_relative_path) {
 		return DriveItemMeta {}; // found=false
 	}
 	if (!Success(res)) {
-		ThrowGraph("stat '" + root_relative_path + "'", res.response.status, res.response.body);
+		ThrowGraph("stat '" + root_relative_path + "'", res);
 	}
 	picojson::value v;
 	if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -253,7 +254,7 @@ DriveItemMeta GraphClient::StatById(const string &item_id) {
 		return DriveItemMeta {};
 	}
 	if (!Success(res)) {
-		ThrowGraph("stat id '" + item_id + "'", res.response.status, res.response.body);
+		ThrowGraph("stat id '" + item_id + "'", res);
 	}
 	picojson::value v;
 	if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -274,7 +275,7 @@ DriveItemMeta GraphClient::StatVersion(const string &item_id, const string &vers
 		return DriveItemMeta {};
 	}
 	if (!Success(res)) {
-		ThrowGraph("stat version '" + version + "' of id '" + item_id + "'", res.response.status, res.response.body);
+		ThrowGraph("stat version '" + version + "' of id '" + item_id + "'", res);
 	}
 	picojson::value v;
 	if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -306,8 +307,7 @@ void GraphClient::ReadRange(const string &item_id, int64_t offset, int64_t lengt
 	const auto body_cap = static_cast<std::size_t>(std::max(
 	    kRoomForAnError, range_end <= kMaxWholeFileFallback ? range_end : static_cast<uint64_t>(length)));
 
-	int status = 0;
-	string content_range, body;
+	http::Attempt res;
 	// Round 2 exists for one case: the signed download URL from round 1 expired
 	// (the download host says 401/403) -- e.g. a long backoff sequence on a
 	// throttled host. A fresh Graph GET yields a fresh redirect.
@@ -315,14 +315,11 @@ void GraphClient::ReadRange(const string &item_id, int64_t offset, int64_t lengt
 		auto request = NewRequest("GET", auth.graph_endpoint, path, http::Repeat::SAFE);
 		request.headers = {{"Range", range}};
 		request.max_body_bytes = body_cap;
-		auto res = Send(std::move(request));
+		res = Send(std::move(request));
 		if (!res.Answered()) {
 			ThrowTransport("ranged read of id '" + item_id + "'", res);
 		}
-		status = res.response.status;
-		content_range = res.response.Header("content-range");
-		body = std::move(res.response.body);
-		if (status < 300 || status >= 400) {
+		if (res.response.status < 300 || res.response.status >= 400) {
 			break;
 		}
 		// Graph answers /content with a 302 to a short-lived pre-authenticated
@@ -345,10 +342,7 @@ void GraphClient::ReadRange(const string &item_id, int64_t offset, int64_t lengt
 		if (!res.Answered()) {
 			ThrowTransport("ranged read of id '" + item_id + "'", res);
 		}
-		status = res.response.status;
-		content_range = res.response.Header("content-range");
-		body = std::move(res.response.body);
-		if ((status == 401 || status == 403) && round == 1) {
+		if ((res.response.status == 401 || res.response.status == 403) && round == 1) {
 			IncrementCounter(Counter::RETRY);
 			continue; // the signed URL expired: ask Graph for a fresh one
 		}
@@ -356,8 +350,10 @@ void GraphClient::ReadRange(const string &item_id, int64_t offset, int64_t lengt
 	}
 	// 206 must be exactly our range; a 200 carries the whole file and is sliced
 	// (returning it as-is would hand a Parquet footer read the file's header).
+	const int status = res.response.status;
 	if (status == 200 || status == 206) {
-		if (!AcceptRangeReply(status, content_range, body, static_cast<uint64_t>(offset),
+		auto &body = res.response.body;
+		if (!AcceptRangeReply(status, res.response.Header("content-range"), body, static_cast<uint64_t>(offset),
 		                      static_cast<uint64_t>(length))) {
 			throw IOException("sharepoint: read id '%s' returned HTTP %d that does not cover bytes %lld-%lld "
 			                  "(got %llu bytes)",
@@ -368,7 +364,7 @@ void GraphClient::ReadRange(const string &item_id, int64_t offset, int64_t lengt
 		IncrementCounter(Counter::BYTES_READ, out.size());
 		return;
 	}
-	ThrowGraph("read id '" + item_id + "'", status, body);
+	ThrowGraph("read id '" + item_id + "'", res);
 }
 
 DriveItemMeta GraphClient::PutContent(const string &root_relative_path, const string &bytes) {
@@ -387,7 +383,7 @@ DriveItemMeta GraphClient::PutContent(const string &root_relative_path, const st
 		ThrowTransport("upload of '" + root_relative_path + "'", res);
 	}
 	if (!Success(res)) {
-		ThrowUploadError("upload '" + root_relative_path + "'", root_relative_path, res.response.status, res.response.body);
+		ThrowUploadError("upload '" + root_relative_path + "'", root_relative_path, res);
 	}
 	picojson::value v;
 	if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -417,8 +413,7 @@ void GraphClient::OpenUploadSession(const string &root_relative_path, GraphUploa
 		ThrowTransport("createUploadSession '" + root_relative_path + "'", res);
 	}
 	if (!Success(res)) {
-		ThrowUploadError("createUploadSession '" + root_relative_path + "'", root_relative_path, res.response.status,
-		                 res.response.body);
+		ThrowUploadError("createUploadSession '" + root_relative_path + "'", root_relative_path, res);
 	}
 	picojson::value v;
 	if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -504,7 +499,7 @@ void GraphClient::SendUploadChunk(GraphUploadSession &session, const ChunkedUplo
 			throw IOException("sharepoint: upload chunk of '%s' failed after %d attempts: %s", path.c_str(), failures,
 			                  res.error.c_str());
 		}
-		ThrowGraph("upload chunk of '" + path + "'", res.response.status, res.response.body);
+		ThrowGraph("upload chunk of '" + path + "'", res);
 	}
 }
 
@@ -525,11 +520,16 @@ DriveItemMeta GraphClient::CommitUploadSession(GraphUploadSession &session, uint
 		}
 		return false;
 	};
+	// Every failure comes back here, also that of a kept connection: only then is
+	// it known that an earlier commit may have taken effect.
+	auto commit = SessionRequest("POST");
+	commit.repeat = http::Repeat::NEVER;
+	commit.pooled = true;
 	int failures = 0;
 	for (;;) {
 		// Stopped by the user between two attempts: the caller then discards the
 		// session, which publishes nothing if no attempt has.
-		const auto res = SendSigned(*auth.scope, session.upload_url, SessionRequest("POST"), 1);
+		const auto res = SendSigned(*auth.scope, session.upload_url, commit, 1);
 		if (Status(res) == 200 || Status(res) == 201) {
 			// Committed: the file IS published, whatever the body says. Never
 			// throw from here -- a writer told "failed" for a published file
@@ -551,9 +551,9 @@ DriveItemMeta GraphClient::CommitUploadSession(GraphUploadSession &session, uint
 			continue;
 		}
 		// A lost reply to an earlier commit attempt leaves the session gone
-		// (404) while the file is in place.
+		// (404) while the file is in place. A proxy may have repeated it unseen.
 		DriveItemMeta committed;
-		if (failures > 0 && verify_committed(committed)) {
+		if ((failures > 0 || Status(res) == 404) && verify_committed(committed)) {
 			IncrementCounter(Counter::UPLOAD_COMMIT);
 			session.upload_url.clear();
 			return committed;
@@ -562,7 +562,7 @@ DriveItemMeta GraphClient::CommitUploadSession(GraphUploadSession &session, uint
 			throw IOException("sharepoint: committing the upload of '%s' failed after %d attempts: %s", path.c_str(),
 			                  failures, res.error.c_str());
 		}
-		ThrowGraph("commit upload of '" + path + "'", res.response.status, res.response.body);
+		ThrowGraph("commit upload of '" + path + "'", res);
 	}
 }
 
@@ -616,7 +616,7 @@ bool GraphClient::DeleteItem(const string &item_id, bool permanent) {
 		return false;
 	}
 	if (!Success(res)) {
-		ThrowGraph("delete id '" + item_id + "'", res.response.status, res.response.body);
+		ThrowGraph("delete id '" + item_id + "'", res);
 	}
 	return true;
 }
@@ -683,8 +683,7 @@ void GraphClient::MoveById(const string &item_id, const string &source_root_rela
 				                  source_root_relative.c_str(), target_root_relative.c_str());
 			}
 		}
-		ThrowGraph("move '" + source_root_relative + "' -> '" + target_root_relative + "'", res.response.status,
-		           res.response.body);
+		ThrowGraph("move '" + source_root_relative + "' -> '" + target_root_relative + "'", res);
 	}
 }
 
@@ -717,7 +716,7 @@ void GraphClient::CreateFolder(const string &root_relative_path) {
 		                  root_relative_path.c_str());
 	}
 	if (!Success(res)) {
-		ThrowGraph("create folder '" + root_relative_path + "'", res.response.status, res.response.body);
+		ThrowGraph("create folder '" + root_relative_path + "'", res);
 	}
 }
 
@@ -752,7 +751,7 @@ vector<ChildEntry> GraphClient::ListChildren(const string &folder_root_relative_
 			return out; // an absent folder lists as empty
 		}
 		if (!Success(res)) {
-			ThrowGraph("list '" + folder_root_relative_path + "'", res.response.status, res.response.body);
+			ThrowGraph("list '" + folder_root_relative_path + "'", res);
 		}
 		picojson::value v;
 		if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -817,7 +816,7 @@ string GraphClient::WorkbookCall(const string &method, const string &item_id, co
 		                            message.c_str());
 	}
 	if (!Success(res)) {
-		ThrowGraph((read ? "read " : "write ") + what, res.response.status, res.response.body,
+		ThrowGraph((read ? "read " : "write ") + what, res,
 		           MaybeApplied(res, read || idempotent));
 	}
 	return res.response.body;
@@ -847,7 +846,7 @@ string GraphClient::GraphGet(const string &path, const string &what, int *status
 		*status = res.response.status;
 	}
 	if (!Success(res)) {
-		ThrowGraph("read " + what, res.response.status, res.response.body);
+		ThrowGraph("read " + what, res);
 	}
 	return res.response.body;
 }
@@ -860,7 +859,7 @@ string GraphClient::GraphSend(const string &method, const string &path, const st
 		ThrowTransport(method + " " + what, res, MaybeApplied(res, idempotent));
 	}
 	if (!Success(res)) {
-		ThrowGraph("write " + what, res.response.status, res.response.body, MaybeApplied(res, idempotent));
+		ThrowGraph("write " + what, res, MaybeApplied(res, idempotent));
 	}
 	return res.response.body;
 }

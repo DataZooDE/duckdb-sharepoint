@@ -470,7 +470,10 @@ TEST_CASE("backoff doubles from 500 ms, caps at 20 s, honours Retry-After", "[er
 TEST_CASE("graph error messages carry the code and stay one line", "[errors]") {
 	const auto msg = FormatGraphError("move 'a' -> 'b'", 409, "nameAlreadyExists", "Name already exists");
 	REQUIRE(msg == "sharepoint: move 'a' -> 'b' failed: HTTP 409 (conflict, nameAlreadyExists): Name already exists");
-	REQUIRE(FormatGraphError("stat 'x'", 503, "", "") == "sharepoint: stat 'x' failed: HTTP 503 (throttled)");
+	REQUIRE(FormatGraphError("stat 'x'", 503, "", "") == "sharepoint: stat 'x' failed: HTTP 503 (unavailable)");
+	REQUIRE(FormatGraphError("x", 503, "", "", true) == "sharepoint: x failed: HTTP 503 (throttled)");
+	REQUIRE(FormatGraphError("x", 503, "serviceNotAvailable", "") ==
+	        "sharepoint: x failed: HTTP 503 (throttled, serviceNotAvailable)");
 	// Graph's message is truncated and newline-free.
 	const auto long_msg = FormatGraphError("op", 400, "invalidRequest", std::string(1000, 'm') + "\nsecond line");
 	REQUIRE(long_msg.size() < 400);
