@@ -189,6 +189,7 @@ void SharepointFileHandle::Close() {
 		throw;
 	}
 	upload.reset();
+	unpublished.reset();
 	auto &fs = static_cast<SharepointFileSystem &>(file_system);
 	fs.InvalidateMeta(auth.identity + "|" + write_root_relative);
 	// After the invalidation, which also forgets earlier writes of this path.
@@ -293,6 +294,7 @@ unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOp
 			handle->is_write = true;
 			handle->write_root_relative = uri.RootRelativePath();
 			handle->upload = make_uniq<ChunkedUploadBuffer>(UploadChunkBytes(context));
+			handle->unpublished = make_uniq<InPlaceCopyTarget>(path);
 			return std::move(handle);
 		}
 
@@ -689,7 +691,8 @@ bool SharepointFileSystem::TryRemoveFile(const string &filename, optional_ptr<Fi
 	// user's workbook: it was never "created". Without this guard the DELETE
 	// went out and only SharePoint's lock on the still-open workbook session
 	// (423 resourceLocked) kept the workbook -- by accident, and not once that
-	// session has expired. See CLAUDE.md, 2026-11-13.
+	// session has expired. See CLAUDE.md, 2026-11-13. The same for a file that
+	// the COPY was to replace and has not.
 	if (IsInPlaceCopyTarget(filename)) {
 		return false;
 	}

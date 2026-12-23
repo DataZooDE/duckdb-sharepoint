@@ -1152,6 +1152,10 @@ are in [design/datazoo-http-move.md](design/datazoo-http-move.md).
   failed while the query is marked as stopped, which it is after every error.
   Those requests are sent all the same (`RequestScope::OutliveQuery`): 10 s
   each, until the site has not answered for 30 s, and never with a sign-in.
+  DuckDB 1.5.6 names the target of a single file too, and with `USE_TMP_FILE
+  false` that is the user's old file. What a handle has not published is
+  therefore left alone (`InPlaceCopyTarget`). For several files 1.5.6 does not
+  clean up at all.
 - **An attached database file** belongs to no query
   (`http::OwningQuery`). DuckDB opens it with the context of the
   connection that attaches it, and every connection reads it. Its requests run

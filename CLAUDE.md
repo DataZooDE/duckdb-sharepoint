@@ -67,7 +67,10 @@ registered path, and the Excel rewrite adds `sharepoint://` to a bare target.
 workbook survived", because the 423 makes the second check pass without the
 fix. Not covered: `sharepoint_list` and OneNote targets ('Orders',
 'Notebook/Section') are not sharepoint paths, so their cleanup still goes to
-the local filesystem. Found first in duckdb-gdrive (FORMAT sheet_range,
+the local filesystem. Since 2026-12-23 every write handle registers its path
+until it has published: with `USE_TMP_FILE false` the DELETE took the user's
+old CSV or Parquet file (`failed-copy-keeps-old-file` in
+`scripts/test_broken_tls.py`). Found first in duckdb-gdrive (FORMAT sheet_range,
 DataZooDE/duckdb-gdrive#56).
 
 A failed Excel COPY also left its workbook session open: only finalize closed

@@ -24,6 +24,7 @@ Usage:
 
 import json
 import os
+import shutil
 import signal
 import socket
 import ssl
@@ -188,6 +189,8 @@ class Drive(Server):
         self.name = name
         self.lock = threading.Lock()
         self.files, self.folders = {}, set()  # id -> path
+        if name == "failed-copy-keeps-old-file":
+            self.files["old"] = "out/old.csv"
         self.puts = self.sites = self.tokens = self.alerts = self.stored = self.pages = self.downloads = 0
         self.committed = False
         self.commits = 0
@@ -357,6 +360,11 @@ DRIVE_CASES = {
     "copy-then-error": ("SET partitioned_write_flush_threshold=100;\n" + PARTS.replace(
         "range(400) t(i)", "range(200000) t(i) WHERE i < 199000 OR error('boom') IS NULL"), ["boom"],
                         [lambda d: d.puts >= 4, lambda d: not d.files], 40),
+    # DuckDB 1.5.6 removes the target of a failed COPY, also when it was there before
+    "failed-copy-keeps-old-file": (
+        "COPY (SELECT i FROM range(200000) t(i) WHERE i < 199000 OR error('boom') IS NULL) "
+        "TO 'sharepoint://out/old.csv' (FORMAT csv, USE_TMP_FILE false);\n", ["boom"],
+        [lambda d: "old" in d.files], 20),
     # the commit took effect, its answer was lost, and the session is gone: that is a success
     "commit-reply-lost": (UPLOAD, [], [lambda d: d.commits == 2], 30),
     "answer-over-64-mib": ("SELECT count(*) AS sites FROM sharepoint_sites();\n", ["sites"], [], 30),
@@ -379,8 +387,21 @@ DRIVE_CASES = {
 }
 
 
+def leaves_files(cli, work):
+    """DuckDB 1.5.6 does not remove the finished files of a failed COPY, wherever they are."""
+    folder = os.path.join(work, "local")
+    failing = DRIVE_CASES["copy-then-error"][0].replace("sharepoint://out", folder)
+    subprocess.run([cli, "-no-init"], input=failing, text=True, capture_output=True, timeout=60, env={"HOME": work})
+    left = any(files for _, _, files in os.walk(folder))
+    shutil.rmtree(folder, ignore_errors=True)
+    return left
+
+
 def run_drive(cli, extension, work, ca, cert, key, name):
     statements, texts, facts, limit = DRIVE_CASES[name]
+    if name.startswith("copy-then") and leaves_files(cli, work):
+        print(f"skip {name}: this DuckDB never removes the files of a failed COPY", flush=True)
+        return True
     env = {"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1", "DUCKDB_AGENT_MODE": "0"}
     secret = (f"LOAD '{extension}';\nCREATE SECRET s (TYPE sharepoint, PROVIDER client_credentials, "
               "TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID 'invented', CLIENT_SECRET 'invented secret&+', "

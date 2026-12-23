@@ -870,9 +870,10 @@ nameAlreadyExists): …`. They raise `PermissionException` for a 403 and
   a 373 MiB `COPY` peaks at about 120 MiB RSS. The file is published only when
   it is closed: an overwritten file keeps its old content until then, and a
   write that fails part-way publishes nothing.
-- **A `COPY` that fails or is stopped** (Ctrl-C, `max_execution_time`) removes
-  the files it had finished, which takes a moment if there are many. Without a
-  connection it gives up after half a minute, and they stay.
+- **A `COPY` into several files that fails or is stopped** (Ctrl-C,
+  `max_execution_time`) removes those it had finished, which takes a moment if
+  there are many. Without a connection it gives up after half a minute, and
+  they stay. DuckDB 1.5.6 never removes them, on a local disk neither.
 - **Replacing a file in the library's root on DuckDB 1.5.6.** `COPY … TO
   'sharepoint://report.csv'` fails with *Cannot open file
   "sharepoint:/tmp_report.csv"* if the file exists: DuckDB 1.5.6 builds a wrong
