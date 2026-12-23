@@ -10,6 +10,7 @@
 #include "duckdb/common/file_opener.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database.hpp"
 
 #include <algorithm>
@@ -22,7 +23,47 @@ namespace sharepoint {
 
 namespace {
 
-constexpr std::chrono::seconds kCleanUpTime {10};
+//! Beyond the largest answer there is, an attachment of 250 MB. An answer without
+//! an end must not take all the memory.
+constexpr std::size_t kMaxReplyBytes = std::size_t(512) << 20;
+
+constexpr std::chrono::seconds kCleanUpTime {10}; // for one request
+
+} // namespace
+
+//! When the clean-up after a query that stopped has to give up: half a minute
+//! after the site's last answer. A COPY can have written hundreds of files, so
+//! the clean-up as a whole has no limit; without a connection it must end.
+class CleanUpEnd : public ClientContextState {
+public:
+	http::TimePoint Get() {
+		lock_guard<mutex> guard(lock);
+		if (!begun) {
+			SetEnd();
+		}
+		return end;
+	}
+	void Answered() {
+		lock_guard<mutex> guard(lock);
+		SetEnd();
+	}
+	void QueryBegin(ClientContext &) override {
+		lock_guard<mutex> guard(lock);
+		begun = false;
+	}
+
+private:
+	void SetEnd() {
+		begun = true;
+		end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+	}
+
+	mutex lock;
+	bool begun = false;
+	http::TimePoint end;
+};
+
+namespace {
 
 http::Judgement Judge(const http::Attempt &a) {
 	const auto judged =
@@ -48,6 +89,7 @@ http::Attempt Send(const RequestScope &scope, http::Request request, http::Authe
 	policy.judge = Judge;
 	policy.observe = [&](const http::Request &sent, const http::Attempt &a) {
 		scope.Log(sent, a);
+		scope.SawAttempt(a);
 		if (login && a.Answered() && Judge(a).throttled) {
 			IncrementCounter(Counter::THROTTLED);
 		}
@@ -107,7 +149,26 @@ void RequestScope::RequireAccess() const {
 	}
 }
 
+void RequestScope::OutliveQuery() {
+	auto context = query.lock();
+	if (context && http::QueryCanceller(*context).Stopped()) {
+		clean_up = context->registered_state->GetOrCreate<CleanUpEnd>("sharepoint_clean_up");
+	}
+}
+
+void RequestScope::SawAttempt(const http::Attempt &attempt) const {
+	if (clean_up && attempt.Answered()) {
+		clean_up->Answered();
+	}
+}
+
 void RequestScope::Check() const {
+	if (clean_up) {
+		if (std::chrono::steady_clock::now() >= clean_up->Get()) {
+			throw InterruptException();
+		}
+		return;
+	}
 	if (auto context = query.lock()) {
 		http::QueryCanceller(*context).Check();
 	}
@@ -115,6 +176,10 @@ void RequestScope::Check() const {
 
 http::Canceller RequestScope::Canceller() const {
 	http::Canceller out;
+	if (clean_up) {
+		out.deadline = std::min(clean_up->Get(), std::chrono::steady_clock::now() + kCleanUpTime);
+		return out;
+	}
 	out.stopped = [this] {
 		auto context = query.lock();
 		return context && http::QueryCanceller(*context).Stopped();
@@ -146,6 +211,7 @@ http::Request NewRequest(const string &method, const string &base, const string 
 	try {
 		auto request = http::Request::Make(method, http::ParseUrl(base + RequestTarget(path)));
 		request.repeat = repeat;
+		request.max_body_bytes = kMaxReplyBytes;
 		return request;
 	} catch (std::invalid_argument &e) {
 		throw InvalidInputException("sharepoint: " + string(e.what()));

@@ -737,6 +737,12 @@ ResolvedPath ResolveSharepointPath(ClientContext &context, const string &path) {
 	return ResolvePath(make_shared_ptr<RequestScope>(context, path), OpenerOf(context), path);
 }
 
+ResolvedPath ResolvePathToRemove(optional_ptr<FileOpener> opener, const string &path) {
+	auto scope = make_shared_ptr<RequestScope>(opener);
+	scope->OutliveQuery();
+	return ResolvePath(scope, opener, path);
+}
+
 string WebPathOf(const ResolvedPath &target, const string &root_relative) {
 	if (target.web_prefix.empty()) {
 		return string(SHAREPOINT_SCHEME) + root_relative;

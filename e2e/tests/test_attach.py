@@ -44,6 +44,16 @@ def test_insert_update_delete(graph, fixture_lists, sql, secret_sql):
             SELECT string_agg(Title || '=' || Amount, ',' ORDER BY Title) FROM read_sharepoint_list('{name}');
         """).splitlines()
         assert out[-1] == "a=10.0,c=30.0", out
+        # The setting also stops a catalog that is older than it.
+        for statement in (f'SELECT * FROM site."{name}";', f"""INSERT INTO site."{name}" (Title) VALUES ('late');"""):
+            out = sql(f"""{secret_sql} {ATTACH}
+                SELECT count(*) FROM site."{name}";
+                SET enable_external_access = false;
+                {statement}
+            """, expect_error=True)
+            assert "Microsoft 365 cannot be reached: enable_external_access is false" in out, out
+        out = sql(f"{secret_sql} SELECT count(*) FROM read_sharepoint_list('{name}');").splitlines()
+        assert out[-1] == "2", out
         out = sql(f"""{secret_sql} {ATTACH}
             INSERT INTO site."{name}" (Title) VALUES ('x') RETURNING id;
         """, expect_error=True)

@@ -325,6 +325,9 @@ unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOp
 		handle->meta = std::move(meta);
 		handle->version = uri.version;
 		handle->block_size_bytes = BlockSizeBytes(context);
+		if (flags.MultiClientAccess()) {
+			handle->auth.scope->LeaveQuery();
+		}
 		return std::move(handle);
 	});
 }
@@ -608,10 +611,12 @@ void SharepointFileSystem::MoveFile(const string &source, const string &target, 
 	});
 }
 
-void SharepointFileSystem::RemoveFile(const string &filename, optional_ptr<FileOpener> opener) {
+namespace {
+//! False if there is no such file. A folder is an error, or none if `file_only`.
+bool Remove(SharepointFileSystem &fs, const string &filename, optional_ptr<FileOpener> opener, bool file_only) {
 	DATAZOO_GUARDED_BLOCK(SHAREPOINT_BANNER, {
 		auto context = RequireOpener(opener, "remove");
-		auto target = ResolveSharepointPath(context, filename);
+		auto target = ResolvePathToRemove(context, filename);
 		auto uri = ParseForChange(target.path);
 		if (IsDriveRoot(uri)) {
 			throw IOException("sharepoint: refusing to remove '%s': it is the drive root", filename);
@@ -625,18 +630,27 @@ void SharepointFileSystem::RemoveFile(const string &filename, optional_ptr<FileO
 		auto meta = uri.kind == SharepointUriKind::FILE_ID ? client.StatById(uri.item_id)
 		                                                   : client.StatByPath(uri.RootRelativePath());
 		if (!meta.found) {
-			return; // already gone
+			return false; // already gone
 		}
 		if (meta.is_folder) {
+			if (file_only) {
+				return false;
+			}
 			throw IOException("sharepoint: '%s' is a directory, not a file", filename);
 		}
 		client.DeleteItem(meta.id, PermanentDelete(context));
 		if (uri.kind == SharepointUriKind::PATH) {
-			InvalidateMeta(auth.identity + "|" + uri.RootRelativePath());
+			fs.InvalidateMeta(auth.identity + "|" + uri.RootRelativePath());
 		} else {
-			InvalidateMetaById(meta.id);
+			fs.InvalidateMetaById(meta.id);
 		}
+		return true;
 	});
+}
+} // namespace
+
+void SharepointFileSystem::RemoveFile(const string &filename, optional_ptr<FileOpener> opener) {
+	Remove(*this, filename, opener, false);
 }
 
 namespace {
@@ -679,7 +693,12 @@ bool SharepointFileSystem::TryRemoveFile(const string &filename, optional_ptr<Fi
 	if (IsInPlaceCopyTarget(filename)) {
 		return false;
 	}
-	return FileSystem::TryRemoveFile(filename, opener);
+	if (!HasAnySharepointSecret(opener) || (!IsSharepointWebUrl(filename) && !ParseSharepointUri(filename).ok)) {
+		return false; // as FileExists
+	}
+	// In one step: DuckDB cleans up with this after Ctrl-C too, when FileExists
+	// would only say that the query is to stop.
+	return Remove(*this, filename, opener, true);
 }
 
 vector<OpenFileInfo> SharepointFileSystem::Glob(const string &path, FileOpener *opener) {

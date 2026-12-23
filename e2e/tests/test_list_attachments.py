@@ -120,11 +120,15 @@ def test_certificate_app_reads_an_attachment(sql, scratch_list, tmp_path):
     host = "https://" + web_url.split("/")[2]
     site_path = "/" + "/".join(web_url.split("/")[3:])
     token = _cert_token(tmp_path, host)
-    r = requests.post(
-        f"{host}{site_path.rstrip('/')}/_api/web/lists(guid'{list_id}')/items({item})"
-        "/AttachmentFiles/add(FileName='hello world.txt')",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json;odata=nometadata"},
-        data=CONTENT, timeout=60)
+
+    def add(file_name, data):
+        return requests.post(
+            f"{host}{site_path.rstrip('/')}/_api/web/lists(guid'{list_id}')/items({item})"
+            f"/AttachmentFiles/add(FileName='{file_name}')",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json;odata=nometadata"},
+            data=data, timeout=300)
+
+    r = add("hello world.txt", CONTENT)
     if r.status_code in (401, 403) and not required:
         pytest.skip(f"the certificate app has no SharePoint API permission yet (HTTP {r.status_code}: "
                     f"{r.text[:200]}) -- add 'Office 365 SharePoint Online' Sites.ReadWrite.All (application)")
@@ -140,3 +144,11 @@ def test_certificate_app_reads_an_attachment(sql, scratch_list, tmp_path):
     missing_item = sql(f"{secret} SELECT * FROM read_sharepoint_list_attachments('{name}', item_id := {item + 1000});",
                        expect_error=True)
     assert "no such list, item or attachment" in missing_item, missing_item
+
+    # Larger than the 64 MiB that datazoo-http lets an answer have by default.
+    size = 70 << 20
+    r = add("big.bin", b"z" * size)
+    assert r.ok, f"add a large attachment: HTTP {r.status_code} {r.text[:300]}"
+    out = sql(f"""{secret} SELECT octet_length(content) FROM read_sharepoint_list_attachments('{name}')
+        WHERE file_name = 'big.bin';""").splitlines()
+    assert out[-1] == str(size), out

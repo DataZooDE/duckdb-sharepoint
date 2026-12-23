@@ -44,9 +44,17 @@ constexpr std::chrono::minutes kBrowserTime {5};
 	throw InterruptException();
 }
 
+//! No sign-in to clean up after a query that the user has stopped.
+void RequireUser(const RequestScope &scope) {
+	if (scope.Outlives()) {
+		throw InterruptException();
+	}
+}
+
 } // namespace
 
 oauth2::TokenAnswer RunDeviceCodeFlow(const shared_ptr<RequestScope> &scope, const DelegatedFlowConfig &cfg) {
+	RequireUser(*scope);
 	auto provider = EntraProvider(cfg.login_endpoint, cfg.tenant);
 	provider.scope_in_every_request = false; // the device code has it
 	http::Request ask;
@@ -120,6 +128,7 @@ oauth2::TokenAnswer RunDeviceCodeFlow(const shared_ptr<RequestScope> &scope, con
 }
 
 oauth2::TokenAnswer RunAuthorizationCodeFlow(const shared_ptr<RequestScope> &scope, const DelegatedFlowConfig &cfg) {
+	RequireUser(*scope);
 	// Fail fast: on a headless host the browser launcher would do nothing and
 	// the loopback server would time out, which reads as "you were too slow".
 	bool posix_non_apple = false;

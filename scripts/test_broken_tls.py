@@ -51,7 +51,7 @@ def reset(conn):
 
 
 def read_request(conn):
-    """Path, header lines and body, or None when the client has gone."""
+    """Method, path, header lines and body, or None when the client has gone."""
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = conn.recv(65536)
@@ -69,7 +69,8 @@ def read_request(conn):
         if not chunk:
             return None
         body += chunk
-    return lines[0].split(b" ")[1].decode(), [line.decode() for line in lines[1:]], body
+    method, path = lines[0].decode().split(" ")[:2]
+    return method, path, [line.decode() for line in lines[1:]], body
 
 
 def reply(conn, status, body=b"", headers=()):
@@ -91,9 +92,12 @@ class Server:
         self.stop = threading.Event()
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(cert, key)
-        self.context.sni_callback = lambda conn, name, _: setattr(conn, "asked_for", name)
+        self.context.sni_callback = self.hello
         self.listener = socket.create_server(("127.0.0.1", 443))
         threading.Thread(target=self.accept, daemon=True).start()
+
+    def hello(self, conn, name, _):
+        conn.asked_for = name
 
     def accept(self):
         while True:
@@ -116,7 +120,7 @@ class Server:
                 request = read_request(conn)
                 if request is None:
                     return
-                path, headers, body = request
+                method, path, headers, body = request
                 self.look(host, path, headers, body)
                 if broken and self.fault == "reset-while-awaited":
                     time.sleep(0.3)
@@ -128,7 +132,7 @@ class Server:
                     return
                 if host == GRAPH and conn not in self.kept:
                     self.kept.append(conn)
-                self.answer(conn, host, path)
+                self.answer(conn, host, method, path, headers, body)
         except OSError:
             pass
 
@@ -136,12 +140,12 @@ class Server:
         login = any(h.lower().startswith("authorization:") for h in headers)
         if login != (host == GRAPH):
             self.wrong.append(f"{'a' if login else 'no'} token in a request to {host}")
-        if host == STORAGE and path != SIGNED:
+        if host == STORAGE and path.split("&item=")[0] != SIGNED:
             self.wrong.append(f"the signed URL arrived as {path}")
         if host == LOGIN and sorted(urllib.parse.parse_qsl(body.decode())) != sorted(self.form.items()):
             self.wrong.append(f"the token request arrived as {body.decode()}")
 
-    def answer(self, conn, host, path):
+    def answer(self, conn, host, method, path, headers, body):
         if host in (LOGIN, IDENTITY):
             reply(conn, "200 OK", json.dumps({"access_token": "invented-token", "expires_in": 3600,
                                               "expires_on": str(int(time.time()) + 3600)}).encode())
@@ -174,6 +178,124 @@ class Server:
         self.stop.set()
         self.listener.shutdown(socket.SHUT_RDWR)  # wakes accept(), or port 443 stays taken
         self.listener.close()
+
+
+class Drive(Server):
+    """Keeps what is written, so that a request can be lost, refused or repeated in the middle of a statement."""
+
+    def __init__(self, cert, key, name):
+        super().__init__(cert, key, None, "none", CONTENT, FORM)
+        self.name = name
+        self.lock = threading.Lock()
+        self.files, self.folders = {}, set()  # id -> path
+        self.puts = self.sites = self.tokens = self.alerts = self.stored = self.pages = self.downloads = 0
+        self.committed = False
+        self.commits = 0
+        self.tokens_used = []
+        self.database = b""  # what db.duckdb holds
+
+    def hello(self, conn, name, context):
+        super().hello(conn, name, context)
+        due = (self.name == "read-one-failed-handshake" and name == GRAPH or
+               self.name == "upload-one-failed-handshake" and name == STORAGE and self.stored)
+        if due and not self.alerts:
+            self.alerts += 1
+            return ssl.ALERT_DESCRIPTION_INTERNAL_ERROR
+        return None
+
+    def answer(self, conn, host, method, path, headers, body):
+        if host == LOGIN:
+            self.tokens += 1
+            return reply(conn, "200 OK", json.dumps({"access_token": f"invented-{self.tokens}", "expires_in": 3600}).encode())
+        with self.lock:
+            answer = (self.storage if host == STORAGE else self.graph)(method, path, headers, body)
+        if host == STORAGE and self.name == "read-after-one-429":
+            time.sleep(0.25)
+        if answer == "reset":
+            return reset(conn)
+        if answer[1:] == ("slow",):
+            self.asked.set()
+            time.sleep(1.2)
+            answer = answer[0]
+        status, content, *more = answer
+        return reply(conn, status, content if isinstance(content, bytes) else json.dumps(content).encode(), more)
+
+    def storage(self, method, path, headers, body):
+        if method == "PUT":
+            self.stored += len(body)
+            more = ["Connection: close"] if self.name == "upload-one-failed-handshake" else []
+            return "202 Accepted", {"nextExpectedRanges": [f"{self.stored}-"]}, *more
+        if method == "POST":
+            self.commits += 1
+            if self.committed:
+                return "404 Not Found", {"error": {"code": "itemNotFound", "message": "no such session"}}
+            self.committed = True
+            return "reset"  # it has acted, and its answer is lost
+        if path.endswith("&item=db.duckdb"):
+            first, last = [h for h in headers if h.lower().startswith("range:")][0].split("=")[1].split("-")
+            return ("206 Partial Content", self.database[int(first):int(last) + 1],
+                    f"Content-Range: bytes {first}-{last}/{len(self.database)}")
+        self.downloads += 1
+        if self.name == "read-after-one-429":
+            if self.downloads == 1:
+                return "429 Too Many Requests", {}, "Retry-After: 1"
+            return "206 Partial Content", b"1\n2\n", "Content-Range: bytes 0-3/4"
+        return "200 OK", {"nextExpectedRanges": [f"{self.stored}-"]}
+
+    def graph(self, method, path, headers, body):
+        token = [h.split(" ")[-1] for h in headers if h.lower().startswith("authorization:")][0]
+        self.tokens_used.append(token)
+        if self.name == "one-new-token" and token == "invented-1" and len(self.tokens_used) > 1:
+            return "401 Unauthorized", {"error": {"code": "InvalidAuthenticationToken"}}
+        if self.name == "answer-over-64-mib":
+            return "200 OK", b'{"value":[],"filler":"' + b"x" * (70 << 20) + b'"}'
+        if "/onenote/" in path:
+            if method == "POST":
+                self.pages += 1
+                return "reset" if self.name.endswith("lost-reply") else ("503 Service Unavailable", b"<html>")
+            name = "Q4" if "/sections" in path else "Projects"
+            return "200 OK", {"value": [{"id": "1-abc", "displayName": name}]}
+        if path.endswith("/createUploadSession"):
+            return "200 OK", {"uploadUrl": f"https://{STORAGE}{SIGNED}"}
+        if "/content" in path and method == "PUT":
+            self.puts += 1
+            key = f"item{self.puts}"
+            self.files[key] = path.split("root:/")[1].split(":/")[0]
+            put = "201 Created", self.item(key)
+            return (put, "slow") if self.puts >= 4 and self.name != "copy-then-error" else put
+        if "/content" in path:
+            return "302 Found", b"", f"Location: https://{STORAGE}{SIGNED}&item=" + path.split("/items/")[1].split("/")[0]
+        if method == "DELETE":
+            self.files.pop(path.split("/")[-1], None)
+            self.folders.discard(path.split("/")[-1])
+            return "204 No Content", b""
+        if method == "POST":
+            self.folders.add(json.loads(body)["name"])
+            return "201 Created", {"id": "folder", "folder": {}, "name": "folder"}
+        if "root:/" not in path:
+            return "200 OK", {"id": "root", "folder": {}, "name": "root", "parentReference": {"siteId": "site1"},
+                              "value": [{"name": "many", "folder": {}}]}
+        wanted, _, rest = path.split("root:/")[1].partition(":/")
+        wanted = wanted.split("?")[0]
+        if rest.startswith("children"):
+            return "200 OK", {"value": [{"name": f"f{i}.bin", "file": {}} for i in range(64)]
+                              if wanted == "many" else []}
+        name = wanted.split("/")[-1]
+        if wanted == "out/big.csv" and self.committed:
+            return "200 OK", {"id": "big", "name": name, "size": self.stored, "file": {}, "cTag": "new"}
+        for key, stored in self.files.items():
+            if stored == wanted:
+                return "200 OK", self.item(key)
+        if name == "db.duckdb":
+            return "200 OK", {"id": name, "name": name, "size": len(self.database), "file": {}, "cTag": "c"}
+        if name.endswith(".bin") or name == "a.txt":
+            return "200 OK", {"id": name, "name": name, "size": 4, "file": {}, "cTag": "c"}
+        if name in self.folders or name == "many":
+            return "200 OK", {"id": name, "name": name, "folder": {}}
+        return "404 Not Found", {"error": {"code": "itemNotFound"}}
+
+    def item(self, key):
+        return {"id": key, "name": self.files[key].split("/")[-1], "size": 3, "file": {}, "cTag": "c"}
 
 
 READ = "SELECT content FROM read_text('sharepoint://a.txt');\n"
@@ -216,6 +338,132 @@ CASES = {
     "graph-silent-then-ctrl-c": (GRAPH, "interrupt", "", 10),
     "download-silent-then-ctrl-c": (STORAGE, "interrupt", "", 10),
 }
+
+
+PARTS = ("SET threads=1; SET partitioned_write_max_open_files=2;\n"
+         "COPY (SELECT i, i%40 AS p FROM range(400) t(i)) TO 'sharepoint://out' (FORMAT csv, PARTITION_BY (p));\n")
+UPLOAD = WRITE.replace("csv'", "csv' (USE_TMP_FILE false)")
+PAGE = "COPY (SELECT 'Minutes' AS title, 'text' AS content) TO 'Projects/Q4' (FORMAT onenote);\n"
+
+#: name -> (statements, texts the output must contain, what the server saw that must be true, longest run in seconds)
+DRIVE_CASES = {
+    # what a stopped COPY had finished is taken away again
+    "copy-then-ctrl-c": (PARTS, [], [lambda d: d.puts >= 4, lambda d: not d.files], 20),
+    "copy-then-time-out": ("SET max_execution_time=700;\n" + PARTS, ["Error"],
+                           [lambda d: d.puts >= 4, lambda d: not d.files], 20),
+    # DuckDB calls a query interrupted after every error
+    "copy-then-error": ("SET partitioned_write_flush_threshold=100;\n" + PARTS.replace("range(400) t(i)", "range(200000) t(i) WHERE i < 199000 OR error('boom') IS NULL"), ["boom"],
+                        [lambda d: d.puts >= 4, lambda d: not d.files], 40),
+    "answer-over-64-mib": ("SELECT count(*) AS sites FROM sharepoint_sites();\n", ["sites"], [], 30),
+    "one-new-token": ("SELECT size FROM read_blob('sharepoint://a.txt');\n", ["size"],
+                      [lambda d: d.tokens == 2, lambda d: d.tokens_used.count("invented-1") == 2], 20),
+    "no-external-access-after-prepare": (
+        "PREPARE q AS SELECT content FROM read_text('sharepoint://a.txt');\nSET enable_external_access = false;\n"
+        "EXECUTE q;\n", ["disabled by configuration"], [lambda d: d.downloads == 0], 20),
+}
+
+
+def run_drive(cli, extension, work, ca, cert, key, name):
+    statements, texts, facts, limit = DRIVE_CASES[name]
+    env = {"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1", "DUCKDB_AGENT_MODE": "0"}
+    secret = (f"LOAD '{extension}';\nCREATE SECRET s (TYPE sharepoint, PROVIDER client_credentials, "
+              "TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID 'invented', CLIENT_SECRET 'invented secret&+', "
+              "DRIVE_ID 'drive1');\n")
+    server = Drive(cert, key, name)
+    started = time.time()
+    problems = []
+    try:
+        cli_run = subprocess.Popen([cli, "-unsigned", "-no-init"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, env=env, cwd=work)
+        cli_run.stdin.write(secret + statements)
+        cli_run.stdin.flush()
+        if name.endswith("ctrl-c"):
+            server.asked.wait(30)
+            time.sleep(0.3)
+            cli_run.send_signal(signal.SIGINT)
+        try:
+            output, _ = cli_run.communicate(STILL, timeout=90)
+        except subprocess.TimeoutExpired:
+            cli_run.kill()
+            output, _ = cli_run.communicate()
+    finally:
+        server.close()
+    took = time.time() - started
+    if "unrecognized configuration parameter" in output:
+        print(f"skip {name}: this DuckDB does not have the setting", flush=True)
+        return True
+    if cli_run.returncode < 0:
+        problems.append(f"DuckDB was killed by signal {-cli_run.returncode}")
+    if not name.endswith("ctrl-c") and "still here" not in output:
+        problems.append("the next statement was not answered")
+    problems += [f"'{text}' is missing from the output" for text in texts if text not in output]
+    if not name.endswith("ctrl-c") and not any(t in str(texts) for t in ("Error", "applied", "disabled", "boom")) and "Error" in output:
+        problems.append("a statement failed")
+    problems += [f"check {i + 1} of what the server saw is false" for i, fact in enumerate(facts) if not fact(server)]
+    problems += sorted(set(server.wrong))
+    if took > limit:
+        problems.append(f"took {took:.1f}s, limit {limit}s")
+    print(f"{'FAIL' if problems else 'ok  '} {name} ({took:.1f}s)" + "".join(f"\n     {p}" for p in problems), flush=True)
+    if problems:
+        print(f"files left: {len(server.files)}, folders: {server.folders}\n{output[-1500:]}")
+    return not problems
+
+
+ATTACHED = f"""# group: [attached]
+require sharepoint
+
+statement ok con1
+SET sharepoint_block_size_bytes = 0;
+
+statement ok con1
+CREATE SECRET s (TYPE sharepoint, PROVIDER client_credentials, TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID 'invented', CLIENT_SECRET 'invented secret&+', DRIVE_ID 'drive1');
+
+statement ok con1
+ATTACH 'sharepoint://db.duckdb' AS remote (READ_ONLY);
+
+statement ok con1
+CALL enable_logging('HTTP', storage='memory');
+
+query I con2
+SELECT sum(length(s)) FROM remote.t;
+----
+9600000
+
+# they are not the requests of the connection that attached the file
+query I con1
+SELECT DISTINCT connection_id FROM duckdb_logs WHERE type = 'HTTP';
+----
+NULL
+"""
+
+
+def run_attached(cli, extension, work, ca, cert, key, name):
+    """An attached file is read by every connection, not only by the one that attached it: what happens to that one must
+    not reach the others. Takes DuckDB's test program, as the CLI has one connection."""
+    unittest = os.path.join(os.path.dirname(extension), "../../test/unittest")
+    if not os.path.exists(unittest):
+        print(f"skip {name}: no {unittest}", flush=True)
+        return True
+    database = os.path.join(work, "db.duckdb")
+    subprocess.run([cli, "-no-init", database, "CREATE TABLE t AS SELECT md5(i::VARCHAR) AS s FROM range(300000) t(i)"],
+                   env={"HOME": work, "PATH": work, "DUCKDB_AGENT_MODE": "0"}, check=True, capture_output=True)
+    os.makedirs(os.path.join(work, "test/sql"), exist_ok=True)
+    script = os.path.join(work, "test/sql/attached.test")
+    with open(script, "w") as out:
+        out.write(ATTACHED)
+    server = Drive(cert, key, name)
+    with open(database, "rb") as data:
+        server.database = data.read()
+    try:
+        done = subprocess.run([unittest, "--test-dir", work, "test/sql/attached.test"], capture_output=True, text=True, timeout=90, cwd=work,
+                              env={"HOME": work, "PATH": work, "SSL_CERT_FILE": ca, "DATAZOO_DISABLE_TELEMETRY": "1"})
+    finally:
+        server.close()
+    good = done.returncode == 0 and "All tests passed" in done.stdout
+    print(f"{'ok  ' if good else 'FAIL'} {name}", flush=True)
+    if not good:
+        print((done.stdout + done.stderr)[-2500:])
+    return good
 
 
 def run(cli, extension, work, ca, cert, key, name):
@@ -337,8 +585,8 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         ca, cert, key = certificates(work)
         redirect_names(work, ca)
-        names = sys.argv[3:] or list(CASES)
-        results = [run(cli, extension, work, ca, cert, key, name) for name in names]
+        names = sys.argv[3:] or [*CASES, *DRIVE_CASES, "attached-file-of-another-connection"]
+        results = [(run if name in CASES else run_drive if name in DRIVE_CASES else run_attached)(cli, extension, work, ca, cert, key, name) for name in names]
     sys.exit(0 if all(results) else 1)
 
 

@@ -91,6 +91,8 @@ struct ResolvedPath {
 ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string &path);
 //! For a function: see GetFileAuthContext.
 ResolvedPath ResolveSharepointPath(ClientContext &context, const string &path);
+//! For removing a file: also after the query was stopped (RequestScope::OutliveQuery).
+ResolvedPath ResolvePathToRemove(optional_ptr<FileOpener> opener, const string &path);
 
 //! `root_relative` (a path in target's drive) as the caller wrote paths: a
 //! browser URL under the same library, or a sharepoint:// path.

@@ -17,6 +17,8 @@ class FileOpener;
 
 namespace sharepoint {
 
+class CleanUpEnd;
+
 //! The query that requests are made for: it can be stopped, and it has a log. A
 //! file handle outlives neither by contract, so it is held weakly: without a
 //! query (a database file attached from SharePoint) a request runs to its end
@@ -29,6 +31,22 @@ public:
 	//! else than files (`file` empty).
 	RequestScope(ClientContext &context, string file);
 
+	//! For taking away what a query wrote. If the query is to stop already -- after
+	//! Ctrl-C, and after every error -- the requests of this scope are sent all the
+	//! same: each has a few seconds, and they end when the site does not answer.
+	void OutliveQuery();
+	//! For what outlives the statement that opened it, such as an attached
+	//! database file: every connection reads it, on its own threads. A context
+	//! may be used by its own running query only, so from here on requests run to
+	//! their end and are logged for the database.
+	void LeaveQuery() {
+		query.reset();
+	}
+	//! No user may be asked for anything.
+	bool Outlives() const {
+		return clean_up != nullptr;
+	}
+
 	//! Throws PermissionException if enable_external_access is off, unless the
 	//! file is in allowed_directories or allowed_paths. Asked before every
 	//! request, as a prepared statement or an attached catalog can be older than
@@ -36,6 +54,8 @@ public:
 	void RequireAccess() const;
 	//! Throws DuckDB's own error if the query is to stop (Ctrl-C, max_execution_time).
 	void Check() const;
+	//! For the end of a clean-up.
+	void SawAttempt(const http::Attempt &attempt) const;
 	//! Asked while a request or a pause is under way. Valid as long as this is.
 	http::Canceller Canceller() const;
 	//! Sleep before the attempt after `failed_attempt`, by the shared policy
@@ -48,6 +68,7 @@ private:
 	weak_ptr<ClientContext> query;
 	weak_ptr<DatabaseInstance> database;
 	bool check_access = false;
+	shared_ptr<CleanUpEnd> clean_up; // if it outlives the query
 	string file;
 };
 
