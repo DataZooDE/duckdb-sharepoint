@@ -723,7 +723,7 @@ DROP SECRET sp_bogus;
 # ---------------------------------------------------------------------------
 # PROVIDER device_code against the REAL Entra ID endpoints. Nobody is there to
 # sign in, so this proves everything up to the human: the /devicecode request
-# (public client, raw TLS transport), parsing its reply, printing the prompt,
+# (public client), parsing its reply, printing the prompt,
 # and RFC 8628 polling (authorization_pending is kept polling) -- then the
 # bounded wait gives up with a teaching error. The app-only app registration
 # answers /devicecode too (verified 2026-10-14), so no delegated app is needed.
