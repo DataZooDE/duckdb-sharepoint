@@ -37,7 +37,6 @@ add_executable(sharepoint_unit_tests
     ${SP_ROOT}/src/sharepoint_glob.cpp
     ${SP_ROOT}/src/sharepoint_upload.cpp
     ${SP_ROOT}/src/sharepoint_blockcache.cpp
-    ${SP_ROOT}/src/sharepoint_rawhttp.cpp
     ${SP_ROOT}/src/sharepoint_request.cpp
     ${SP_ROOT}/src/sharepoint_identity.cpp
     ${SP_ROOT}/src/sharepoint_counters.cpp

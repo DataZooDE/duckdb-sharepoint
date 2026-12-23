@@ -30,3 +30,22 @@ TEST_CASE("an address on the request line has no spaces, controls or other alpha
 	REQUIRE(RequestTarget(fine) == fine);
 	REQUIRE(RequestTarget("/x?$skiptoken=a%2Bb%3D%3D&b=2&a=1+1") == "/x?$skiptoken=a%2Bb%3D%3D&b=2&a=1+1");
 }
+
+TEST_CASE("ranged reply acceptance", "[request]") {
+	std::string body = "hello";
+	REQUIRE(AcceptRangeReply(206, "bytes 10-14/100", body, 10, 5));
+	REQUIRE(body == "hello");
+	// 206 of the wrong length or for the wrong start is not our range.
+	body = "hell";
+	REQUIRE_FALSE(AcceptRangeReply(206, "", body, 10, 5));
+	body = "hello";
+	REQUIRE_FALSE(AcceptRangeReply(206, "bytes 0-4/100", body, 10, 5));
+	// 200 = whole file: sliced, or refused if too short.
+	body = "0123456789abcdef";
+	REQUIRE(AcceptRangeReply(200, "", body, 10, 5));
+	REQUIRE(body == "abcde");
+	body = "0123";
+	REQUIRE_FALSE(AcceptRangeReply(200, "", body, 10, 5));
+	body = "x";
+	REQUIRE_FALSE(AcceptRangeReply(404, "", body, 0, 1));
+}

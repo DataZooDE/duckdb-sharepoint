@@ -21,24 +21,6 @@ std::string UploadContentRange(std::uint64_t start, std::uint64_t length, std::u
 	return "bytes " + std::to_string(start) + "-" + std::to_string(end) + "/" + std::to_string(total);
 }
 
-bool SplitAbsoluteUrl(const std::string &url, std::string &origin, std::string &path_and_query) {
-	auto scheme = url.find("://");
-	if (scheme == std::string::npos) {
-		return false;
-	}
-	// The authority ends at the first '/', '?' or '#'. A query with no path
-	// ("https://h?a=1") keeps its query behind an implied "/".
-	auto end = url.find_first_of("/?#", scheme + 3);
-	if (end == std::string::npos) {
-		origin = url;
-		path_and_query = "/";
-	} else {
-		origin = url.substr(0, end);
-		path_and_query = url[end] == '/' ? url.substr(end) : "/" + url.substr(end);
-	}
-	return true;
-}
-
 bool IsHttpsUrl(const std::string &url) {
 	static const char kScheme[] = "https://";
 	const std::size_t n = sizeof(kScheme) - 1;

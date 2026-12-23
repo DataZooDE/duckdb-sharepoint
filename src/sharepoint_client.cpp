@@ -7,7 +7,6 @@
 #include "sharepoint_graph_reply.hpp"
 #include "sharepoint_http.hpp"
 #include "sharepoint_identity.hpp"
-#include "sharepoint_rawhttp.hpp"
 #include "sharepoint_request.hpp"
 #include "sharepoint_upload.hpp"
 

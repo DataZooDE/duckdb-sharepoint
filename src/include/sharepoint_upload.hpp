@@ -37,16 +37,6 @@ std::uint64_t NormalizeUploadChunkSize(std::uint64_t requested);
 //! `length` must be >= 1 (the loop never sends an empty chunk).
 std::string UploadContentRange(std::uint64_t start, std::uint64_t length, std::uint64_t total);
 
-//! Split an absolute "scheme://host[:port]/path?query" into its origin
-//! ("scheme://host[:port]") and the remainder ("/path?query"). Returns false if
-//! `url` has no "://" scheme separator. For a URL with no path the remainder
-//! defaults to "/" (and a query with no path keeps its query). Graph's
-//! pre-authenticated URLs (uploadUrl, the /content redirect) are absolute and
-//! usually on another host; PreauthenticatedRequest splits them with this and
-//! sends the remainder verbatim (never through httplib, which would re-sort
-//! the signed query).
-bool SplitAbsoluteUrl(const std::string &url, std::string &origin, std::string &path_and_query);
-
 //! True iff `url` is an absolute https:// URL (scheme case-insensitive). Graph
 //! hands out pre-authenticated URLs -- the uploadUrl and the /content download
 //! redirect -- whose query string IS the credential, so they are only ever

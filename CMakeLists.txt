@@ -32,12 +32,6 @@ if(NOT PICOJSON_INCLUDE_DIR)
 endif()
 include_directories(${PICOJSON_INCLUDE_DIR})
 
-# DuckDB ships cpp-httplib (namespace duckdb_httplib_openssl) under its
-# third_party tree. Use it directly rather than adding a separate vcpkg dep,
-# matching the sibling ../duckdb-gdrive. Pure-logic targets (the Catch2 binary)
-# deliberately do NOT get this include path.
-include_directories(./duckdb/third_party/httplib)
-
 # Anonymous usage telemetry and the feedback banner, shared with the sibling
 # DataZoo extensions (gdrive, erpl, anofox-*). Native only: telemetry uses
 # duckdb_httplib_openssl::SSLClient, which is not portable to wasm. Opt-out:
@@ -68,6 +62,7 @@ include_directories(duckdb-compat/include)
 # so there is no WebAssembly build of this extension.
 # ---------------------------------------------------------------------------
 set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+set(DATAZOO_OAUTH2_OLD_CLIENT OFF CACHE BOOL "" FORCE)
 add_subdirectory(datazoo-http)
 
 # ---------------------------------------------------------------------------
@@ -82,7 +77,6 @@ file(GLOB PURE_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_glob.cpp
     src/sharepoint_upload.cpp
     src/sharepoint_blockcache.cpp
-    src/sharepoint_rawhttp.cpp
     src/sharepoint_request.cpp
     src/sharepoint_graph_reply.cpp
     src/sharepoint_identity.cpp
@@ -117,7 +111,6 @@ file(GLOB DUCKDB_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_wire.cpp
     src/sharepoint_http.cpp
     src/sharepoint_login.cpp
-    src/sharepoint_preauth.cpp
     src/sharepoint_stats.cpp
     src/sharepoint_filesystem.cpp
     src/sharepoint_vfs_functions.cpp
@@ -191,8 +184,9 @@ if(Catch2_FOUND AND NOT EMSCRIPTEN AND SHAREPOINT_BUILD_UNIT_TESTS)
     add_executable(sharepoint_unit_tests
       ${PURE_SOURCES}
       ${SHAREPOINT_UNIT_TEST_SOURCES}
+      datazoo-http/src/http/request.cpp # its URL parser, held against our allow-list
     )
-    target_include_directories(sharepoint_unit_tests PRIVATE src/include)
+    target_include_directories(sharepoint_unit_tests PRIVATE src/include datazoo-http/src/include)
     target_compile_features(sharepoint_unit_tests PRIVATE cxx_std_17)
     target_link_libraries(sharepoint_unit_tests PRIVATE
       Catch2::Catch2WithMain
