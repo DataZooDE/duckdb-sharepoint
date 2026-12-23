@@ -4,9 +4,11 @@
 #include "sharepoint_client.hpp"
 #include "sharepoint_counters.hpp"
 #include "sharepoint_errors.hpp"
+#include "sharepoint_graph_reply.hpp"
 #include "sharepoint_identity.hpp"
 #include "sharepoint_preauth.hpp"
 #include "sharepoint_rawhttp.hpp"
+#include "sharepoint_request.hpp"
 #include "sharepoint_upload.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -27,41 +29,6 @@
 
 namespace duckdb {
 namespace sharepoint {
-
-namespace {
-
-// Percent-encode a root-relative path for the Graph `root:/{path}` form,
-// leaving '/' as the segment separator. Graph rejects raw spaces and several
-// reserved characters in the addressing segment.
-string EncodePath(const string &path) {
-	static const char *hex = "0123456789ABCDEF";
-	string out;
-	for (unsigned char c : path) {
-		if (c == '/' || c == '-' || c == '_' || c == '.' || c == '~' || (c >= '0' && c <= '9') ||
-		    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
-			out += static_cast<char>(c);
-		} else {
-			out += '%';
-			out += hex[c >> 4];
-			out += hex[c & 0xF];
-		}
-	}
-	return out;
-}
-
-} // namespace
-
-string EncodeWorkbookName(const string &name) {
-	string out;
-	for (char c : EncodePath(name)) {
-		if (c == '/') {
-			out += "%2F";
-		} else {
-			out += c;
-		}
-	}
-	return out;
-}
 
 namespace {
 
@@ -112,37 +79,6 @@ duckdb_httplib_openssl::Client &GraphConnection(const string &base_url) {
 		holder.client->set_read_timeout(300);
 	}
 	return *holder.client;
-}
-
-// Graph's error.code and error.message from a JSON error body (empty if
-// absent or not JSON).
-void ParseGraphError(const string &body, string &code, string &message) {
-	code.clear();
-	message.clear();
-	picojson::value v;
-	if (!picojson::parse(v, body).empty() || !v.is<picojson::object>()) {
-		return;
-	}
-	auto &o = v.get<picojson::object>();
-	auto it = o.find("error");
-	if (it == o.end() || !it->second.is<picojson::object>()) {
-		return;
-	}
-	auto &e = it->second.get<picojson::object>();
-	auto c = e.find("code");
-	if (c != e.end() && c->second.is<string>()) {
-		code = c->second.get<string>();
-	}
-	auto m = e.find("message");
-	if (m != e.end() && m->second.is<string>()) {
-		message = m->second.get<string>();
-	}
-}
-
-string ErrorCode(const string &body) {
-	string code, message;
-	ParseGraphError(body, code, message);
-	return code;
 }
 
 // Throw the DuckDB exception type the error's kind maps to, with Graph's code
@@ -199,7 +135,7 @@ duckdb_httplib_openssl::Result SendWithRetry(TokenSource &tokens, duckdb_httplib
 			HoldSigpipe hold;
 			return send();
 		}();
-		const auto kind = res ? ClassifyGraphError(res->status, ErrorCode(res->body)) : GraphErrorKind::OTHER;
+		const auto kind = res ? ClassifyGraphError(res->status, GraphErrorCode(res->body)) : GraphErrorKind::OTHER;
 		if (kind == GraphErrorKind::UNAUTHENTICATED && !refreshed) {
 			refreshed = true;
 			IncrementCounter(Counter::AUTH_REFRESH);
@@ -327,7 +263,7 @@ DriveItemMeta GraphClient::StatByPath(const string &root_relative_path) {
 	duckdb_httplib_openssl::Headers h = {{"Authorization", "Bearer " + auth.tokens->Token()}};
 	string path = root_relative_path.empty()
 	                  ? "/v1.0/drives/" + auth.drive_id + "/root?$select=id,name,size,file,folder,cTag,eTag,lastModifiedDateTime"
-	                  : "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodePath(root_relative_path) +
+	                  : "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodeGraphPath(root_relative_path) +
 	                        "?$select=id,name,size,file,folder,cTag,eTag,lastModifiedDateTime";
 	auto res = SendWithRetry(*auth.tokens, h, [&] { return cli.Get(path.c_str(), h); });
 	if (!res) {
@@ -455,7 +391,7 @@ void GraphClient::ReadRange(const string &item_id, int64_t offset, int64_t lengt
 				transport_error = e.what();
 			}
 			const bool retryable =
-			    !transport_error.empty() || IsRetryable(ClassifyGraphError(dl.status, ErrorCode(dl.body)));
+			    !transport_error.empty() || IsRetryable(ClassifyGraphError(dl.status, GraphErrorCode(dl.body)));
 			if (!retryable) {
 				break;
 			}
@@ -502,7 +438,7 @@ DriveItemMeta GraphClient::PutContent(const string &root_relative_path, const st
 	// Graph's 60 MiB request cap.
 	auto &cli = GraphConnection(auth.graph_endpoint);
 	duckdb_httplib_openssl::Headers h = {{"Authorization", "Bearer " + auth.tokens->Token()}};
-	string path = "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodePath(root_relative_path) + ":/content";
+	string path = "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodeGraphPath(root_relative_path) + ":/content";
 	IncrementCounter(Counter::UPLOAD_PUT);
 	IncrementCounter(Counter::BYTES_WRITTEN, bytes.size());
 	auto res = SendWithRetry(*auth.tokens, h, [&] { return cli.Put(path.c_str(), h, bytes, "application/octet-stream"); });
@@ -534,7 +470,7 @@ void GraphClient::OpenUploadSession(const string &root_relative_path, GraphUploa
 	auto &cli = GraphConnection(auth.graph_endpoint);
 	duckdb_httplib_openssl::Headers h = {{"Authorization", "Bearer " + auth.tokens->Token()}};
 	string session_path =
-	    "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodePath(root_relative_path) + ":/createUploadSession";
+	    "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodeGraphPath(root_relative_path) + ":/createUploadSession";
 	string session_body = "{\"item\":{\"@microsoft.graph.conflictBehavior\":\"replace\"},\"deferCommit\":true}";
 	IncrementCounter(Counter::UPLOAD_SESSION);
 	auto sres = SendWithRetry(*auth.tokens, h,
@@ -608,7 +544,7 @@ void GraphClient::SendUploadChunk(GraphUploadSession &session, const ChunkedUplo
 		// memory; a resume point outside it is unrecoverable.
 		const bool range_conflict = transport_ok && res.status == 416;
 		const bool retryable =
-		    !transport_ok || range_conflict || IsRetryable(ClassifyGraphError(res.status, ErrorCode(res.body)));
+		    !transport_ok || range_conflict || IsRetryable(ClassifyGraphError(res.status, GraphErrorCode(res.body)));
 		if (retryable && ++failures <= kMaxUploadChunkRetries) {
 			IncrementCounter(Counter::RETRY);
 			if (!range_conflict) {
@@ -687,7 +623,7 @@ DriveItemMeta GraphClient::CommitUploadSession(GraphUploadSession &session, uint
 			unknown.size = static_cast<int64_t>(total);
 			return unknown;
 		}
-		const bool retryable = !transport_ok || IsRetryable(ClassifyGraphError(res.status, ErrorCode(res.body)));
+		const bool retryable = !transport_ok || IsRetryable(ClassifyGraphError(res.status, GraphErrorCode(res.body)));
 		if (retryable && ++failures <= kMaxUploadChunkRetries) {
 			IncrementCounter(Counter::RETRY);
 			SleepBeforeRetry(failures, transport_ok ? ParseRetryAfterSeconds(res.Header("Retry-After")) : 0);
@@ -853,7 +789,7 @@ void GraphClient::CreateFolder(const string &root_relative_path) {
 	duckdb_httplib_openssl::Headers h = {{"Authorization", "Bearer " + auth.tokens->Token()}};
 	string path = parent.empty()
 	                  ? "/v1.0/drives/" + auth.drive_id + "/root/children"
-	                  : "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodePath(parent) + ":/children";
+	                  : "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodeGraphPath(parent) + ":/children";
 	// conflictBehavior=fail so a pre-existing item is a 409 we then inspect,
 	// never a duplicate.
 	picojson::object body;
@@ -886,7 +822,7 @@ vector<ChildEntry> GraphClient::ListChildren(const string &folder_root_relative_
 	duckdb_httplib_openssl::Headers h = {{"Authorization", "Bearer " + auth.tokens->Token()}};
 	string next = folder_root_relative_path.empty()
 	                  ? "/v1.0/drives/" + auth.drive_id + "/root/children?$select=name,folder,file&$top=200"
-	                  : "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodePath(folder_root_relative_path) +
+	                  : "/v1.0/drives/" + auth.drive_id + "/root:/" + EncodeGraphPath(folder_root_relative_path) +
 	                        ":/children?$select=name,folder,file&$top=200";
 	if (found) {
 		*found = true;
@@ -998,19 +934,6 @@ string GraphClient::WorkbookCall(const string &method, const string &item_id, co
 		ThrowGraph((method == "GET" ? "read " : "write ") + what, res->status, res->body);
 	}
 	return res->body;
-}
-
-string EncodeGraphPath(const string &path) {
-	return EncodePath(path);
-}
-
-string GraphPathOfLink(const string &link) {
-	auto scheme = link.find("://");
-	if (scheme == string::npos) {
-		return link;
-	}
-	auto slash = link.find('/', scheme + 3);
-	return slash == string::npos ? string() : link.substr(slash);
 }
 
 string GraphClient::GraphGet(const string &path, const string &what, int *status, const string &prefer) {

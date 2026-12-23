@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sharepoint_auth.hpp"
+#include "sharepoint_request.hpp"
 #include "sharepoint_upload.hpp"
 
 #include "duckdb/common/string.hpp"
@@ -47,19 +48,6 @@ struct ChildEntry {
 //! (BackoffDelayMs: 500 ms doubling to 20 s, +/-25% per-thread jitter,
 //! Retry-After as a floor). Used by every retry loop that talks to Microsoft.
 void SleepBeforeRetry(int failed_attempt, int retry_after_seconds);
-
-//! The path+query of an absolute @odata.nextLink, for the Graph connection
-//! (bound to one host; Graph keeps the host across pages).
-string GraphPathOfLink(const string &link);
-
-//! Percent-encode a root-relative path for Graph's `root:/{path}` form ('/'
-//! stays the separator).
-string EncodeGraphPath(const string &path);
-
-//! Percent-encode one path segment of a workbook resource (a table or
-//! worksheet name, a range address): everything but unreserved characters,
-//! '/' included.
-string EncodeWorkbookName(const string &name);
 
 //! One open upload session. `upload_url` is a credential (pre-authenticated)
 //! and is empty once the session is committed or aborted.

@@ -87,6 +87,8 @@ file(GLOB PURE_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_upload.cpp
     src/sharepoint_blockcache.cpp
     src/sharepoint_rawhttp.cpp
+    src/sharepoint_request.cpp
+    src/sharepoint_graph_reply.cpp
     src/sharepoint_identity.cpp
     src/sharepoint_counters.cpp
     src/sharepoint_token_policy.cpp

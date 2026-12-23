@@ -38,6 +38,7 @@ add_executable(sharepoint_unit_tests
     ${SP_ROOT}/src/sharepoint_upload.cpp
     ${SP_ROOT}/src/sharepoint_blockcache.cpp
     ${SP_ROOT}/src/sharepoint_rawhttp.cpp
+    ${SP_ROOT}/src/sharepoint_request.cpp
     ${SP_ROOT}/src/sharepoint_identity.cpp
     ${SP_ROOT}/src/sharepoint_counters.cpp
     ${SP_ROOT}/src/sharepoint_token_policy.cpp
@@ -51,6 +52,7 @@ add_executable(sharepoint_unit_tests
     ${SP_ROOT}/src/sharepoint_mail.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_pure.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_glob.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_request.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_token_policy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_excel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_list.cpp
