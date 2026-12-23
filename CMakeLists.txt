@@ -116,6 +116,7 @@ file(GLOB DUCKDB_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_client.cpp
     src/sharepoint_wire.cpp
     src/sharepoint_http.cpp
+    src/sharepoint_login.cpp
     src/sharepoint_preauth.cpp
     src/sharepoint_stats.cpp
     src/sharepoint_filesystem.cpp

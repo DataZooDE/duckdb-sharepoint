@@ -2,8 +2,9 @@
 
 #include "duckdb/common/string.hpp"
 
+#include "sharepoint_login.hpp"
+
 #include <cstdint>
-#include <functional>
 
 namespace duckdb {
 
@@ -14,12 +15,8 @@ namespace sharepoint {
 
 // ---------------------------------------------------------------------------
 // Delegated (user) sign-in -- the I/O half. Request bodies, reply parsing and
-// the polling rules are pure (sharepoint_delegated.hpp); this file sends them.
-//
-// Every call to the Entra ID endpoints here goes through the raw TLS transport
-// (sharepoint_preauth.hpp): one deadline over connect + handshake + exchange,
-// SNI and certificate-hostname verification armed or the call fails closed,
-// and a bounded response size.
+// the polling rules are pure (sharepoint_delegated.hpp); the requests are
+// datazoo-http's. Ctrl-C ends either sign-in while it waits for the user.
 // ---------------------------------------------------------------------------
 
 struct DelegatedFlowConfig {
@@ -38,23 +35,16 @@ struct DelegatedFlowConfig {
 	int64_t timeout_seconds = 900;
 };
 
-struct DelegatedTokens {
-	string access_token;
-	string refresh_token;
-	int64_t expires_in = 0;
-};
-
 //! RFC 8628 device authorization grant. Prints ONE line -- the verification
 //! URL and the user code -- to stderr, then polls the token endpoint at the
 //! server's interval (slower on slow_down) until the user finishes, the code
-//! expires, `timeout_seconds` passes, or `interrupted()` turns true.
-DelegatedTokens RunDeviceCodeFlow(const DelegatedFlowConfig &cfg, const std::function<bool()> &interrupted);
+//! expires, `timeout_seconds` passes, or the query is stopped. A poll that gets
+//! no answer is not the end of it.
+oauth2::TokenAnswer RunDeviceCodeFlow(const shared_ptr<RequestScope> &scope, const DelegatedFlowConfig &cfg);
 
-//! Authorization code + PKCE (S256) with a localhost redirect, using
-//! datazoo-oauth2's loopback server and browser launcher (as gdrive does). The
-//! code is redeemed through the raw TLS transport. Fails fast when no browser
-//! can be launched.
-DelegatedTokens RunAuthorizationCodeFlow(const DelegatedFlowConfig &cfg);
+//! Authorization code + PKCE (S256) with a localhost redirect. Waits five
+//! minutes for the browser. Fails fast when no browser can be launched.
+oauth2::TokenAnswer RunAuthorizationCodeFlow(const shared_ptr<RequestScope> &scope, const DelegatedFlowConfig &cfg);
 
 //! The delegated fields of the secret `snapshot` was resolved from, as the
 //! secret manager holds them NOW. `present` is false when that secret was

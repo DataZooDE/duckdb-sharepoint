@@ -62,33 +62,6 @@ TEST_CASE("device code requests are public-client requests", "[delegated]") {
 	REQUIRE(Get(dc, "scope") == "s1 s2");
 	REQUIRE_FALSE(Has(dc, "client_secret"));
 
-	auto poll = DeviceCodeTokenRequest("cid", "DEV");
-	REQUIRE(Get(poll, "grant_type") == "urn:ietf:params:oauth:grant-type:device_code");
-	REQUIRE(Get(poll, "client_id") == "cid");
-	REQUIRE(Get(poll, "device_code") == "DEV");
-	REQUIRE_FALSE(Has(poll, "client_secret"));
-}
-
-TEST_CASE("authorization code redemption carries the PKCE verifier and redirect", "[delegated]") {
-	auto p = AuthorizationCodeTokenRequest("cid", "CODE", "http://localhost:8020", "VERIFIER", "s");
-	REQUIRE(Get(p, "grant_type") == "authorization_code");
-	REQUIRE(Get(p, "code") == "CODE");
-	REQUIRE(Get(p, "redirect_uri") == "http://localhost:8020");
-	REQUIRE(Get(p, "code_verifier") == "VERIFIER");
-	REQUIRE(Get(p, "client_id") == "cid");
-	REQUIRE(Get(p, "scope") == "s");
-	REQUIRE_FALSE(Has(p, "client_secret"));
-}
-
-TEST_CASE("refresh requests send a client secret only for confidential clients", "[delegated]") {
-	auto pub = RefreshTokenRequest("cid", "", "RT", "s");
-	REQUIRE(Get(pub, "grant_type") == "refresh_token");
-	REQUIRE(Get(pub, "refresh_token") == "RT");
-	REQUIRE(Get(pub, "scope") == "s");
-	REQUIRE_FALSE(Has(pub, "client_secret"));
-
-	auto conf = RefreshTokenRequest("cid", "SEC", "RT", "s");
-	REQUIRE(Get(conf, "client_secret") == "SEC");
 }
 
 TEST_CASE("device code responses parse and are validated", "[delegated]") {
@@ -130,62 +103,35 @@ TEST_CASE("device code responses parse and are validated", "[delegated]") {
 }
 
 TEST_CASE("token replies classify per RFC 6749 / 8628 and Entra's AADSTS codes", "[delegated]") {
-	auto ok = ParseTokenReply(200, R"({"token_type":"Bearer","scope":"x","expires_in":4567,"ext_expires_in":4567,
-	                                   "access_token":"AT","refresh_token":"RT"})");
-	REQUIRE(ok.kind == TokenReplyKind::SUCCESS);
-	REQUIRE(ok.access_token == "AT");
-	REQUIRE(ok.refresh_token == "RT");
-	REQUIRE(ok.expires_in == 4567);
-
-	auto str_exp = ParseTokenReply(200, R"({"access_token":"AT","expires_in":"3599"})");
-	REQUIRE(str_exp.kind == TokenReplyKind::SUCCESS);
-	REQUIRE(str_exp.expires_in == 3599);
-	REQUIRE(str_exp.refresh_token.empty());
-
-	REQUIRE(ParseTokenReply(200, R"({"token_type":"Bearer"})").kind == TokenReplyKind::OTHER);
-	REQUIRE(ParseTokenReply(200, "garbage").kind == TokenReplyKind::OTHER);
-
-	auto pending = ParseTokenReply(400, R"({"error":"authorization_pending","error_description":"AADSTS70016: ...",
-	                                        "error_codes":[70016]})");
-	REQUIRE(pending.kind == TokenReplyKind::AUTHORIZATION_PENDING);
-	REQUIRE(pending.error == "authorization_pending");
-	REQUIRE(pending.aadsts == 70016);
-
-	REQUIRE(ParseTokenReply(400, R"({"error":"slow_down"})").kind == TokenReplyKind::SLOW_DOWN);
-	REQUIRE(ParseTokenReply(400, R"({"error":"expired_token","error_codes":[70020]})").kind ==
-	        TokenReplyKind::EXPIRED_TOKEN);
-	REQUIRE(ParseTokenReply(400, R"({"error":"authorization_declined"})").kind == TokenReplyKind::DECLINED);
-	REQUIRE(ParseTokenReply(400, R"({"error":"access_denied"})").kind == TokenReplyKind::DECLINED);
+	REQUIRE(ClassifyTokenError(400, "authorization_pending", 70016) == TokenReplyKind::AUTHORIZATION_PENDING);
+	REQUIRE(ClassifyTokenError(400, "slow_down", 0) == TokenReplyKind::SLOW_DOWN);
+	REQUIRE(ClassifyTokenError(400, "expired_token", 70020) == TokenReplyKind::EXPIRED_TOKEN);
+	REQUIRE(ClassifyTokenError(400, "authorization_declined", 0) == TokenReplyKind::DECLINED);
+	REQUIRE(ClassifyTokenError(400, "access_denied", 0) == TokenReplyKind::DECLINED);
 
 	// Consent: Entra reports it as invalid_grant or consent_required, with 65001.
-	REQUIRE(ParseTokenReply(400, R"({"error":"invalid_grant","error_codes":[65001]})").kind ==
-	        TokenReplyKind::CONSENT_REQUIRED);
-	REQUIRE(ParseTokenReply(400, R"({"error":"consent_required"})").kind == TokenReplyKind::CONSENT_REQUIRED);
-	REQUIRE(ParseTokenReply(400, R"({"error":"interaction_required","error_codes":[50076]})").kind ==
-	        TokenReplyKind::INTERACTION_REQUIRED);
+	REQUIRE(ClassifyTokenError(400, "invalid_grant", 65001) == TokenReplyKind::CONSENT_REQUIRED);
+	REQUIRE(ClassifyTokenError(400, "consent_required", 0) == TokenReplyKind::CONSENT_REQUIRED);
+	REQUIRE(ClassifyTokenError(400, "interaction_required", 50076) == TokenReplyKind::INTERACTION_REQUIRED);
 
 	// "Allow public client flows" is off.
-	REQUIRE(ParseTokenReply(401, R"({"error":"invalid_client","error_codes":[7000218]})").kind ==
-	        TokenReplyKind::PUBLIC_CLIENT_DISABLED);
+	REQUIRE(ClassifyTokenError(401, "invalid_client", 7000218) == TokenReplyKind::PUBLIC_CLIENT_DISABLED);
 
-	auto bad_rt = ParseTokenReply(400, R"({"error":"invalid_grant","error_codes":[9002313]})");
-	REQUIRE(bad_rt.kind == TokenReplyKind::INVALID_GRANT);
-	REQUIRE(bad_rt.aadsts == 9002313);
-	REQUIRE(ParseTokenReply(400, R"({"error":"invalid_grant","error_codes":[70008]})").kind ==
-	        TokenReplyKind::INVALID_GRANT);
+	REQUIRE(ClassifyTokenError(400, "invalid_grant", 9002313) == TokenReplyKind::INVALID_GRANT);
+	REQUIRE(ClassifyTokenError(400, "invalid_grant", 70008) == TokenReplyKind::INVALID_GRANT);
 
-	REQUIRE(ParseTokenReply(400, R"({"error":"invalid_client","error_codes":[700016]})").kind ==
-	        TokenReplyKind::INVALID_CLIENT);
-	REQUIRE(ParseTokenReply(400, R"({"error":"invalid_scope"})").kind == TokenReplyKind::INVALID_CLIENT);
-	REQUIRE(ParseTokenReply(400, R"({"error":"unauthorized_client"})").kind == TokenReplyKind::INVALID_CLIENT);
-	REQUIRE(ParseTokenReply(400, R"({"error":"invalid_request","error_codes":[50011]})").kind ==
-	        TokenReplyKind::INVALID_CLIENT);
+	REQUIRE(ClassifyTokenError(400, "invalid_client", 700016) == TokenReplyKind::INVALID_CLIENT);
+	REQUIRE(ClassifyTokenError(400, "invalid_scope", 0) == TokenReplyKind::INVALID_CLIENT);
+	REQUIRE(ClassifyTokenError(400, "unauthorized_client", 0) == TokenReplyKind::INVALID_CLIENT);
+	REQUIRE(ClassifyTokenError(400, "invalid_request", 50011) == TokenReplyKind::INVALID_CLIENT);
 
-	REQUIRE(ParseTokenReply(429, "").kind == TokenReplyKind::TRANSIENT);
-	REQUIRE(ParseTokenReply(503, "<html>").kind == TokenReplyKind::TRANSIENT);
-	REQUIRE(ParseTokenReply(400, "<html>").kind == TokenReplyKind::OTHER);
+	REQUIRE(ClassifyTokenError(429, "", 0) == TokenReplyKind::TRANSIENT);
+	REQUIRE(ClassifyTokenError(503, "", 0) == TokenReplyKind::TRANSIENT);
+	REQUIRE(ClassifyTokenError(400, "", 0) == TokenReplyKind::OTHER);
+	// No answer at all: nothing was refused.
+	REQUIRE(ClassifyTokenError(0, "", 0) == TokenReplyKind::TRANSIENT);
 	// A 2xx is never an error, whatever the body claims.
-	REQUIRE(ParseTokenReply(200, R"({"error":"authorization_pending"})").kind == TokenReplyKind::OTHER);
+	REQUIRE(ClassifyTokenError(200, "authorization_pending", 0) == TokenReplyKind::OTHER);
 }
 
 TEST_CASE("RFC 8628 polling interval", "[delegated]") {

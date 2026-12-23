@@ -4,6 +4,12 @@
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/string.hpp"
 
+namespace datazoo {
+namespace http {
+class Authenticator;
+} // namespace http
+} // namespace datazoo
+
 namespace duckdb {
 
 class FileOpener;
@@ -13,32 +19,16 @@ namespace sharepoint {
 class RequestScope;
 
 // ---------------------------------------------------------------------------
-// Where a bearer token comes from. A file handle can outlive the token it was
-// opened with (a long scan, an ATTACHed database kept open for hours), so
-// handles hold a SOURCE, not a token: every request asks it for a token that
-// is valid now, and it re-mints shortly before expiry.
-// ---------------------------------------------------------------------------
-class TokenSource {
-public:
-	virtual ~TokenSource() = default;
-	//! A token valid for at least the next minute (served from the shared
-	//! token cache; minted when absent or about to expire).
-	virtual string Token() = 0;
-	//! After a 401 on `rejected`: return a newer token if another thread has
-	//! already replaced it, else discard the cached one and mint a new one.
-	virtual string Refresh(const string &rejected) = 0;
-};
-
-// ---------------------------------------------------------------------------
 // Everything a Graph call needs to identify itself and locate its data,
 // resolved from the active `sharepoint` secret. Cheap to copy: built per
-// open, holds the token source and the drive it addresses.
+// open, holds the login and the drive it addresses.
 // ---------------------------------------------------------------------------
 struct AuthContext {
 	//! The query the requests are made for.
 	shared_ptr<RequestScope> scope;
-	//! Supplies `Authorization: Bearer <token>` for each request.
-	shared_ptr<TokenSource> tokens;
+	//! Supplies `Authorization: Bearer <token>` for each request to Graph, or to
+	//! the SharePoint host of GetSharepointRestAuth.
+	shared_ptr<datazoo::http::Authenticator> login;
 	//! The Graph drive id (`b!...`) every path hangs off. Resolved from the
 	//! secret's DRIVE_ID, or derived from SITE_ID (the site's default document
 	//! library) when only a site was given.

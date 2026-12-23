@@ -45,8 +45,6 @@ struct ChildEntry {
 //   root-relative path  ->  /drives/{drive}/root:/{path}
 //   item id             ->  /drives/{drive}/items/{id}
 // ---------------------------------------------------------------------------
-void SleepBeforeRetry(int failed_attempt, int retry_after_seconds);
-
 //! One open upload session. `upload_url` is a credential (pre-authenticated)
 //! and is empty once the session is committed or aborted.
 struct GraphUploadSession {

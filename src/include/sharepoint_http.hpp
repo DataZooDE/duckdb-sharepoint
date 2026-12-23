@@ -68,5 +68,10 @@ http::Attempt SendWithLogin(const RequestScope &scope, http::Request request, ht
 http::Attempt SendSigned(const RequestScope &scope, const string &url, http::Request request, int tries,
                          Urgency urgency = Urgency::QUERY);
 
+//! A GET to a service next to this program, such as Azure's managed identity
+//! endpoint: it is there at once or not at all, so it is asked once and not
+//! waited for. Plain http is allowed.
+http::Attempt SendToThisMachine(const RequestScope &scope, const string &url, http::Request request);
+
 } // namespace sharepoint
 } // namespace duckdb

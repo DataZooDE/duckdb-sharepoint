@@ -35,7 +35,7 @@ http::Judgement Judge(const http::Attempt &a) {
 }
 
 http::Attempt Send(const RequestScope &scope, http::Request request, http::Authenticator *login, int tries,
-                   Urgency urgency) {
+                   Urgency urgency, const Patience &patience = Patience()) {
 	auto &wire = Wire::Get();
 	http::Policy policy;
 	policy.max_retries = tries - 1;
@@ -60,7 +60,7 @@ http::Attempt Send(const RequestScope &scope, http::Request request, http::Authe
 	http::Outcome done;
 	try {
 		auto &governor = wire.GovernorOf(request.origin, login ? login->Identity() : string());
-		const auto transport = wire.TransportFor(Patience());
+		const auto transport = wire.TransportFor(patience);
 		done = http::Exchange({*transport, wire.pool, governor, http::Clock::System()}, std::move(request),
 		                      std::move(canceller), std::move(policy), login)
 		           .Run();
@@ -152,6 +152,23 @@ http::Attempt SendSigned(const RequestScope &scope, const string &url, http::Req
 	request.origin = std::move(address.origin);
 	request.target = std::move(address.target);
 	return Send(scope, std::move(request), nullptr, tries, urgency);
+}
+
+http::Attempt SendToThisMachine(const RequestScope &scope, const string &url, http::Request request) {
+	try {
+		auto address = http::ParseUrl(url);
+		request.origin = std::move(address.origin);
+		request.target = std::move(address.target);
+	} catch (std::invalid_argument &e) {
+		http::Attempt none;
+		none.failure = http::Failure::CONNECT;
+		none.error = e.what();
+		return none;
+	}
+	Patience patience;
+	patience.connect = std::chrono::seconds(1);
+	patience.silence = std::chrono::seconds(10);
+	return Send(scope, std::move(request), nullptr, 1, Urgency::QUERY, patience);
 }
 
 } // namespace sharepoint

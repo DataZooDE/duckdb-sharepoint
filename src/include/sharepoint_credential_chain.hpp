@@ -36,10 +36,6 @@ struct ChainEnv {
 //! where IDENTITY_ENDPOINT is set, IMDS is not the managed identity.
 std::vector<ChainSource> ChainOrder(const ChainEnv &env);
 
-//! The resource a managed identity or az is asked for: the Graph endpoint,
-//! without a trailing slash.
-std::string GraphResource(const std::string &graph_endpoint);
-
 //! The query string of a managed identity token request; `client_id` picks a
 //! user-assigned identity ("" for the system-assigned one).
 std::string ManagedIdentityQuery(ChainSource source, const std::string &resource, const std::string &client_id);

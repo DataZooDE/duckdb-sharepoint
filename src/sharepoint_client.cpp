@@ -71,32 +71,6 @@ bool Success(const http::Attempt &a) {
 	ThrowGraph(op, status, body);
 }
 
-//! The bearer token of one secret, for one host.
-class TokenSourceLogin : public http::Authenticator {
-public:
-	TokenSourceLogin(TokenSource &tokens, const string &base, const string &identity)
-	    : tokens(tokens), origin(http::ParseUrl(base).origin), identity(identity) {
-	}
-	const http::Origin &For() const override {
-		return origin;
-	}
-	string Authorization(const string &rejected, const http::Canceller &) override {
-		if (rejected.empty()) {
-			return "Bearer " + tokens.Token();
-		}
-		IncrementCounter(Counter::AUTH_REFRESH);
-		return "Bearer " + tokens.Refresh(rejected.substr(7));
-	}
-	string Identity() const override {
-		return identity;
-	}
-
-private:
-	TokenSource &tokens;
-	http::Origin origin;
-	const string &identity;
-};
-
 //! The body of a request straight from the caller's memory, which has to stay
 //! until the request is answered.
 void SetBody(http::Request &request, const char *data, std::size_t size) {
@@ -225,13 +199,8 @@ void RequireAllowedUploadUrl(const string &upload_url, const string &graph_endpo
 
 } // namespace
 
-void SleepBeforeRetry(int failed_attempt, int retry_after_seconds) {
-	std::this_thread::sleep_for(std::chrono::milliseconds(BackoffDelayMs(failed_attempt, retry_after_seconds, 1)));
-}
-
 http::Attempt GraphClient::Send(http::Request request) {
-	TokenSourceLogin login(*auth.tokens, auth.graph_endpoint, auth.credential_fp);
-	return SendWithLogin(*auth.scope, std::move(request), login, urgency);
+	return SendWithLogin(*auth.scope, std::move(request), *auth.login, urgency);
 }
 
 http::Attempt GraphClient::Get(const string &path) {
@@ -904,10 +873,9 @@ string GraphClient::WorkbookGet(const string &item_id, const string &resource, c
 int SharepointRestGet(const AuthContext &rest, const string &host, const string &path, string &body) {
 	IncrementCounter(Counter::SHAREPOINT_LIST);
 	const string base = "https://" + host;
-	TokenSourceLogin login(*rest.tokens, base, rest.credential_fp);
 	auto request = NewRequest("GET", base, path, http::Repeat::SAFE);
 	request.headers = {{"Accept", "application/json;odata=nometadata"}};
-	const auto res = SendWithLogin(*rest.scope, std::move(request), login);
+	const auto res = SendWithLogin(*rest.scope, std::move(request), *rest.login);
 	if (!res.Answered()) {
 		ThrowTransport("a request to " + host, res);
 	}

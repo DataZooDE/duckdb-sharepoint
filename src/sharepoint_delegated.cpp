@@ -162,32 +162,6 @@ FormParams DeviceCodeRequest(const std::string &client_id, const std::string &sc
 	return {{"client_id", client_id}, {"scope", scope}};
 }
 
-FormParams DeviceCodeTokenRequest(const std::string &client_id, const std::string &device_code) {
-	return {{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"},
-	        {"client_id", client_id},
-	        {"device_code", device_code}};
-}
-
-FormParams AuthorizationCodeTokenRequest(const std::string &client_id, const std::string &code,
-                                         const std::string &redirect_uri, const std::string &code_verifier,
-                                         const std::string &scope) {
-	return {{"grant_type", "authorization_code"}, {"client_id", client_id},         {"code", code},
-	        {"redirect_uri", redirect_uri},       {"code_verifier", code_verifier}, {"scope", scope}};
-}
-
-FormParams RefreshTokenRequest(const std::string &client_id, const std::string &client_secret,
-                               const std::string &refresh_token, const std::string &scope) {
-	FormParams p = {{"grant_type", "refresh_token"},
-	                {"client_id", client_id},
-	                {"refresh_token", refresh_token},
-	                {"scope", scope}};
-	// A public client must not send one; Entra rejects a secret it did not issue.
-	if (!client_secret.empty()) {
-		p.emplace_back("client_secret", client_secret);
-	}
-	return p;
-}
-
 bool ParseDeviceCodeResponse(const std::string &body, DeviceCodeGrant &out, std::string &error) {
 	picojson::object o;
 	if (!ParseObject(body, o)) {
@@ -221,56 +195,43 @@ bool ParseDeviceCodeResponse(const std::string &body, DeviceCodeGrant &out, std:
 	return true;
 }
 
-TokenReply ParseTokenReply(int http_status, const std::string &body) {
-	TokenReply r;
-	picojson::object o;
-	const bool parsed = ParseObject(body, o);
+TokenReplyKind ClassifyTokenError(int http_status, const std::string &e, int64_t aadsts) {
 	if (http_status >= 200 && http_status < 300) {
-		if (parsed) {
-			r.access_token = StringField(o, "access_token");
-			r.refresh_token = StringField(o, "refresh_token");
-			r.expires_in = IntField(o, "expires_in");
-		}
-		r.kind = r.access_token.empty() ? TokenReplyKind::OTHER : TokenReplyKind::SUCCESS;
-		return r;
-	}
-	if (parsed) {
-		r.error = StringField(o, "error");
-		auto codes = o.find("error_codes");
-		if (codes != o.end() && codes->second.is<picojson::array>() &&
-		    !codes->second.get<picojson::array>().empty() &&
-		    codes->second.get<picojson::array>()[0].is<int64_t>()) {
-			r.aadsts = codes->second.get<picojson::array>()[0].get<int64_t>();
-		}
+		return TokenReplyKind::OTHER;
 	}
 	// AADSTS codes first: Entra reports consent and "not a public client" under
 	// generic `error` values (invalid_grant / invalid_client).
-	const std::string &e = r.error;
-	if (r.aadsts == 65001 || e == "consent_required") {
-		r.kind = TokenReplyKind::CONSENT_REQUIRED;
-	} else if (r.aadsts == 7000218) {
-		r.kind = TokenReplyKind::PUBLIC_CLIENT_DISABLED;
-	} else if (e == "authorization_pending") {
-		r.kind = TokenReplyKind::AUTHORIZATION_PENDING;
-	} else if (e == "slow_down") {
-		r.kind = TokenReplyKind::SLOW_DOWN;
-	} else if (e == "expired_token" || e == "code_expired") {
-		r.kind = TokenReplyKind::EXPIRED_TOKEN;
-	} else if (e == "authorization_declined" || e == "access_denied") {
-		r.kind = TokenReplyKind::DECLINED;
-	} else if (e == "interaction_required" || e == "login_required") {
-		r.kind = TokenReplyKind::INTERACTION_REQUIRED;
-	} else if (e == "invalid_grant" || e == "bad_verification_code") {
-		r.kind = TokenReplyKind::INVALID_GRANT;
-	} else if (e == "invalid_client" || e == "unauthorized_client" || e == "invalid_scope" ||
-	           e == "invalid_request") {
-		r.kind = TokenReplyKind::INVALID_CLIENT;
-	} else if (http_status == 429 || http_status >= 500) {
-		r.kind = TokenReplyKind::TRANSIENT;
-	} else {
-		r.kind = TokenReplyKind::OTHER;
+	if (aadsts == 65001 || e == "consent_required") {
+		return TokenReplyKind::CONSENT_REQUIRED;
 	}
-	return r;
+	if (aadsts == 7000218) {
+		return TokenReplyKind::PUBLIC_CLIENT_DISABLED;
+	}
+	if (e == "authorization_pending") {
+		return TokenReplyKind::AUTHORIZATION_PENDING;
+	}
+	if (e == "slow_down") {
+		return TokenReplyKind::SLOW_DOWN;
+	}
+	if (e == "expired_token" || e == "code_expired") {
+		return TokenReplyKind::EXPIRED_TOKEN;
+	}
+	if (e == "authorization_declined" || e == "access_denied") {
+		return TokenReplyKind::DECLINED;
+	}
+	if (e == "interaction_required" || e == "login_required") {
+		return TokenReplyKind::INTERACTION_REQUIRED;
+	}
+	if (e == "invalid_grant" || e == "bad_verification_code") {
+		return TokenReplyKind::INVALID_GRANT;
+	}
+	if (e == "invalid_client" || e == "unauthorized_client" || e == "invalid_scope" || e == "invalid_request") {
+		return TokenReplyKind::INVALID_CLIENT;
+	}
+	if (http_status == 0 || http_status == 429 || http_status >= 500) {
+		return TokenReplyKind::TRANSIENT;
+	}
+	return TokenReplyKind::OTHER;
 }
 
 int64_t InitialPollIntervalSeconds(int64_t server_interval) {

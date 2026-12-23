@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 LOGIN = "login.microsoftonline.com"
 GRAPH = "graph.microsoft.com"
@@ -50,7 +51,7 @@ def reset(conn):
 
 
 def read_request(conn):
-    """Path and header lines, or None when the client has gone."""
+    """Path, header lines and body, or None when the client has gone."""
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = conn.recv(65536)
@@ -68,7 +69,7 @@ def read_request(conn):
         if not chunk:
             return None
         body += chunk
-    return lines[0].split(b" ")[1].decode(), [line.decode() for line in lines[1:]]
+    return lines[0].split(b" ")[1].decode(), [line.decode() for line in lines[1:]], body
 
 
 def reply(conn, status, body=b"", headers=()):
@@ -79,7 +80,8 @@ def reply(conn, status, body=b"", headers=()):
 class Server:
     """Answers for all four hosts on port 443 and breaks the ones `faulty` names."""
 
-    def __init__(self, cert, key, faulty, fault, content):
+    def __init__(self, cert, key, faulty, fault, content, form):
+        self.form = form  # what a token request has to say
         self.faulty, self.fault, self.content = faulty, fault, content
         self.wrong = []  # requests that are not as they have to be
         self.asked = threading.Event()  # the silent host has a request
@@ -112,8 +114,8 @@ class Server:
                 request = read_request(conn)
                 if request is None:
                     return
-                path, headers = request
-                self.look(host, path, headers)
+                path, headers, body = request
+                self.look(host, path, headers, body)
                 if broken and self.fault == "reset-while-awaited":
                     time.sleep(0.3)
                     reset(conn)
@@ -128,12 +130,14 @@ class Server:
         except OSError:
             pass
 
-    def look(self, host, path, headers):
+    def look(self, host, path, headers, body):
         login = any(h.lower().startswith("authorization:") for h in headers)
         if login != (host == GRAPH):
             self.wrong.append(f"{'a' if login else 'no'} token in a request to {host}")
         if host == STORAGE and path != SIGNED:
             self.wrong.append(f"the signed URL arrived as {path}")
+        if host == LOGIN and sorted(urllib.parse.parse_qsl(body.decode())) != sorted(self.form.items()):
+            self.wrong.append(f"the token request arrived as {body.decode()}")
 
     def answer(self, conn, host, path):
         if host in (LOGIN, IDENTITY):
@@ -175,6 +179,10 @@ STILL = "SELECT 'still here';\n"
 WRITE = ("SET sharepoint_upload_chunk_bytes = 327680;\n"
          "COPY (SELECT repeat('x', 1000) FROM range(3000)) TO 'sharepoint://big.csv';\n")
 CONTENT = b"invented bytes"
+FORM = {"client_id": "invented", "client_secret": "invented secret&+", "grant_type": "client_credentials",
+        "scope": f"https://{GRAPH}/.default"}
+REFRESH_FORM = {"client_id": "invented", "refresh_token": "invented refresh", "grant_type": "refresh_token",
+                "scope": f"https://{GRAPH}/Files.ReadWrite.All https://{GRAPH}/Sites.ReadWrite.All offline_access"}
 #: a file that reads like a refusal of Graph is still a file
 LIKE_AN_ERROR = b'{"error":{"code":"activityLimitReached"}}'
 
@@ -194,8 +202,10 @@ CASES = {
     "download-reset-after-handshake": (STORAGE, "reset-after-handshake", "contoso.sharepoint.com", 60),
     "upload-reset-while-awaited": (STORAGE, "reset-while-awaited", "big.csv' failed after", 90),
     "upload-reset-after-handshake": (STORAGE, "reset-after-handshake", "big.csv' failed after", 90),
+    "refresh-token": (None, "none", "invented bytes", 5),
     "file-like-an-error": (None, "none", "activityLimitReached", 5),
     # a CLI that reads from a pipe says nothing more after Ctrl-C and ends: it has to do so soon
+    "login-silent-then-ctrl-c": (LOGIN, "interrupt", "", 10),
     "graph-silent-then-ctrl-c": (GRAPH, "interrupt", "", 10),
     "download-silent-then-ctrl-c": (STORAGE, "interrupt", "", 10),
 }
@@ -210,9 +220,13 @@ def run(cli, extension, work, ca, cert, key, name):
         provider = "PROVIDER credential_chain"
     else:
         provider = ("PROVIDER client_credentials, TENANT_ID 'contoso.onmicrosoft.com', "
-                    "CLIENT_ID 'invented', CLIENT_SECRET 'invented'")
+                    "CLIENT_ID 'invented', CLIENT_SECRET 'invented secret&+'")
+    if name == "refresh-token":
+        provider = ("PROVIDER config, TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID 'invented', "
+                    "REFRESH_TOKEN 'invented refresh'")
     setup = f"LOAD '{extension}';\nCREATE SECRET s (TYPE sharepoint, {provider}, DRIVE_ID 'drive1');\n"
-    server = Server(cert, key, faulty, fault, LIKE_AN_ERROR if name == "file-like-an-error" else CONTENT)
+    server = Server(cert, key, faulty, fault, LIKE_AN_ERROR if name == "file-like-an-error" else CONTENT,
+                    REFRESH_FORM if name == "refresh-token" else FORM)
     started = time.time()
     try:
         cli_run = subprocess.Popen([cli, "-unsigned", "-no-init"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,

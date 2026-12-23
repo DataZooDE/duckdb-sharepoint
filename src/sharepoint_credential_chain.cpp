@@ -87,14 +87,6 @@ std::vector<ChainSource> ChainOrder(const ChainEnv &env) {
 	return order;
 }
 
-std::string GraphResource(const std::string &graph_endpoint) {
-	std::string r = graph_endpoint;
-	while (!r.empty() && r.back() == '/') {
-		r.pop_back();
-	}
-	return r;
-}
-
 std::string ManagedIdentityQuery(ChainSource source, const std::string &resource, const std::string &client_id) {
 	std::string q = std::string("api-version=") + (source == ChainSource::APP_SERVICE ? "2019-08-01" : "2018-02-01") +
 	                "&resource=" + UrlEncode(resource);

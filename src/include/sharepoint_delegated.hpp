@@ -10,9 +10,9 @@ namespace sharepoint {
 
 // ---------------------------------------------------------------------------
 // Delegated (user) auth against the Microsoft identity platform v2 -- the pure
-// half. PURE: no DuckDB, no I/O. Request bodies, response parsing, error
-// classification and the RFC 8628 polling rules live here so the Catch2 layer
-// covers them; sharepoint_delegated_flow.cpp only moves the bytes.
+// half. PURE: no DuckDB, no I/O. The device-code reply, error classification
+// and the RFC 8628 polling rules live here so the Catch2 layer covers them;
+// the token requests themselves are datazoo-http's.
 //
 // Both delegated providers are PUBLIC clients: no client secret is ever sent.
 // The Entra app must have "Allow public client flows" enabled (device code)
@@ -39,17 +39,6 @@ std::string EntraUrl(const std::string &login_endpoint, const std::string &tenan
 
 //! POST /devicecode: client_id + scope.
 FormParams DeviceCodeRequest(const std::string &client_id, const std::string &scope);
-//! POST /token while polling a device code (RFC 8628 section 3.4).
-FormParams DeviceCodeTokenRequest(const std::string &client_id, const std::string &device_code);
-//! POST /token to redeem an authorization code with its PKCE verifier.
-FormParams AuthorizationCodeTokenRequest(const std::string &client_id, const std::string &code,
-                                         const std::string &redirect_uri, const std::string &code_verifier,
-                                         const std::string &scope);
-//! POST /token with grant_type=refresh_token. `client_secret` is included only
-//! when non-empty: a public client must NOT send one (Entra rejects it).
-FormParams RefreshTokenRequest(const std::string &client_id, const std::string &client_secret,
-                               const std::string &refresh_token, const std::string &scope);
-
 //! Whether a credential acts as a USER (delegated): the device_code and
 //! authorization_code providers, and a config refresh token without a client
 //! secret (only a public client issues those). Picks the default scope and the
@@ -82,9 +71,8 @@ struct DeviceCodeGrant {
 //! are shown to a human.
 bool ParseDeviceCodeResponse(const std::string &body, DeviceCodeGrant &out, std::string &error);
 
-//! What a /token (or /devicecode) reply means for the caller.
+//! What a /token (or /devicecode) reply without a token means for the caller.
 enum class TokenReplyKind {
-	SUCCESS,
 	//! RFC 8628: the user has not finished yet -- keep polling.
 	AUTHORIZATION_PENDING,
 	//! RFC 8628: poll slower (interval += 5 s) and keep polling.
@@ -104,7 +92,7 @@ enum class TokenReplyKind {
 	INVALID_GRANT,
 	//! Unknown app, wrong tenant, bad scope, bad redirect URI.
 	INVALID_CLIENT,
-	//! 429 / 5xx -- try again later.
+	//! 429 / 5xx / no reply -- try again later.
 	TRANSIENT,
 	//! Anything else, including an unparseable body.
 	OTHER,
@@ -112,17 +100,14 @@ enum class TokenReplyKind {
 
 struct TokenReply {
 	TokenReplyKind kind = TokenReplyKind::OTHER;
-	std::string access_token;
-	std::string refresh_token;
-	int64_t expires_in = 0;
 	//! Entra's short `error` (e.g. "invalid_grant"); never the description.
 	std::string error;
 	//! First of `error_codes` (the AADSTS number), 0 if absent.
 	int64_t aadsts = 0;
 };
 
-//! Classify a token-endpoint reply. A 2xx without an access_token is OTHER.
-TokenReply ParseTokenReply(int http_status, const std::string &body);
+//! What a reply without a token means; `http_status` 0: there was no reply.
+TokenReplyKind ClassifyTokenError(int http_status, const std::string &error, int64_t aadsts);
 
 //! RFC 8628 section 3.2: an absent or non-positive interval means 5 s.
 //! Clamped to [1, 60] so a broken server cannot spin us or park us.
