@@ -1,0 +1,158 @@
+#include "sharepoint_http.hpp"
+#include "sharepoint_counters.hpp"
+#include "sharepoint_errors.hpp"
+#include "sharepoint_graph_reply.hpp"
+#include "sharepoint_request.hpp"
+
+#include "datazoo/http_duckdb/query.hpp"
+
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_opener.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
+
+#include <algorithm>
+#include <random>
+#include <thread>
+
+namespace duckdb {
+namespace sharepoint {
+
+namespace {
+
+constexpr std::chrono::seconds kCleanUpTime {10};
+
+http::Judgement Judge(const http::Attempt &a) {
+	const auto judged =
+	    JudgeGraphReply(a.response.status, !a.response.Header("retry-after").empty(), a.response.body);
+	http::Judgement out;
+	out.throttled = judged.throttled;
+	out.verdict = judged.verdict == ReplyVerdict::REFUSED  ? http::Verdict::REFUSED
+	              : judged.verdict == ReplyVerdict::FAILED ? http::Verdict::FAILED
+	                                                       : http::Verdict::FINAL;
+	return out;
+}
+
+http::Attempt Send(const RequestScope &scope, http::Request request, http::Authenticator *login, int tries,
+                   Urgency urgency) {
+	auto &wire = Wire::Get();
+	http::Policy policy;
+	policy.max_retries = tries - 1;
+	policy.longest_delay = std::chrono::seconds(20);
+	policy.longest_retry_after = std::chrono::seconds(kMaxRetryAfterSeconds);
+	policy.retry_after_only_lengthens = true;
+	policy.jitter = 0.25;
+	policy.judge = Judge;
+	policy.observe = [&](const http::Request &sent, const http::Attempt &a) {
+		scope.Log(sent, a);
+		if (login && a.Answered() && Judge(a).throttled) {
+			IncrementCounter(Counter::THROTTLED);
+		}
+	};
+	http::Canceller canceller;
+	if (urgency == Urgency::CLEAN_UP) {
+		canceller.deadline = std::chrono::steady_clock::now() + kCleanUpTime;
+	} else {
+		scope.Check(); // DuckDB's own error, before anything is sent
+		canceller = scope.Canceller();
+	}
+	http::Outcome done;
+	try {
+		auto &governor = wire.GovernorOf(request.origin, login ? login->Identity() : string());
+		const auto transport = wire.TransportFor(Patience());
+		done = http::Exchange({*transport, wire.pool, governor, http::Clock::System()}, std::move(request),
+		                      std::move(canceller), std::move(policy), login)
+		           .Run();
+	} catch (std::invalid_argument &e) { // a request that must not go out, or an unusable SSL_CERT_FILE
+		throw InvalidInputException("sharepoint: " + string(e.what()));
+	}
+	if (done.attempts > 1) {
+		IncrementCounter(Counter::RETRY, static_cast<uint64_t>(done.attempts - 1));
+	}
+	if (done.attempt.failure == http::Failure::CANCELLED) {
+		scope.Check();
+		throw InterruptException();
+	}
+	return std::move(done.attempt);
+}
+
+} // namespace
+
+RequestScope::RequestScope(optional_ptr<FileOpener> opener) {
+	if (auto context = FileOpener::TryGetClientContext(opener)) {
+		query = context->shared_from_this();
+	}
+	if (auto db = FileOpener::TryGetDatabase(opener)) {
+		database = db->shared_from_this();
+	}
+}
+
+void RequestScope::Check() const {
+	if (auto context = query.lock()) {
+		http::QueryCanceller(*context).Check();
+	}
+}
+
+http::Canceller RequestScope::Canceller() const {
+	http::Canceller out;
+	out.stopped = [this] {
+		auto context = query.lock();
+		return context && http::QueryCanceller(*context).Stopped();
+	};
+	return out;
+}
+
+void RequestScope::Pause(int failed_attempt, int retry_after_seconds) const {
+	// Per thread, so concurrent scan threads spread out.
+	static thread_local std::mt19937 rng(std::random_device {}());
+	std::uniform_real_distribution<double> jitter(0.75, 1.25);
+	const auto end = std::chrono::steady_clock::now() +
+	                 std::chrono::milliseconds(BackoffDelayMs(failed_attempt, retry_after_seconds, jitter(rng)));
+	for (auto now = std::chrono::steady_clock::now(); now < end; now = std::chrono::steady_clock::now()) {
+		Check();
+		std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(end - now, std::chrono::milliseconds(10)));
+	}
+}
+
+void RequestScope::Log(const http::Request &request, const http::Attempt &attempt) const {
+	if (auto context = query.lock()) {
+		http::LogAttempt(Logger::Get(*context), &LiveSecrets(), request, attempt);
+	} else if (auto db = database.lock()) {
+		http::LogAttempt(Logger::Get(*db), &LiveSecrets(), request, attempt);
+	}
+}
+
+http::Request NewRequest(const string &method, const string &base, const string &path, http::Repeat repeat) {
+	try {
+		auto request = http::Request::Make(method, http::ParseUrl(base + RequestTarget(path)));
+		request.repeat = repeat;
+		return request;
+	} catch (std::invalid_argument &e) {
+		throw InvalidInputException("sharepoint: " + string(e.what()));
+	}
+}
+
+http::Attempt SendWithLogin(const RequestScope &scope, http::Request request, http::Authenticator &login,
+                            Urgency urgency) {
+	return Send(scope, std::move(request), &login, kMaxGraphAttempts, urgency);
+}
+
+http::Attempt SendSigned(const RequestScope &scope, const string &url, http::Request request, int tries,
+                         Urgency urgency) {
+	http::Url address;
+	try {
+		address = http::ParseUrl(url);
+	} catch (std::invalid_argument &) {
+	}
+	if (!address.origin.Secure()) {
+		throw InvalidInputException(
+		    "sharepoint: refusing a pre-authenticated URL that is not a well-formed https URL");
+	}
+	request.origin = std::move(address.origin);
+	request.target = std::move(address.target);
+	return Send(scope, std::move(request), nullptr, tries, urgency);
+}
+
+} // namespace sharepoint
+} // namespace duckdb

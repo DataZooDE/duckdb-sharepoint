@@ -55,24 +55,20 @@ if(NOT EMSCRIPTEN)
     add_subdirectory(posthog-telemetry)
 endif()
 
-# ---------------------------------------------------------------------------
-# datazoo-oauth2 -- the shared, provider-agnostic OAuth2 stack the sibling
-# duckdb-gdrive uses (PKCE, the loopback redirect server, browser launch).
-# PROVIDER authorization_code builds on it; see docs/hld.md section 5.
-#
-# Pinned by commit, not tracked by branch: each consumer upgrades on its own
-# schedule. Native only, like posthog-telemetry: the loopback server and the
-# browser launcher have no meaning under emscripten.
-# ---------------------------------------------------------------------------
 # duckdb-compat: one source tree for DuckDB 1.5 and 2.0. Header-only
 # API-shape shims (DataZooDE/duckdb-compat); no `#if` on DuckDB versions at
-# call sites. Before datazoo-oauth2, which takes its include path.
+# call sites. Before datazoo-http, which takes its include path.
 add_subdirectory(duckdb-compat)
 include_directories(duckdb-compat/include)
 
-if(NOT EMSCRIPTEN)
-    add_subdirectory(datazoo-oauth2)
-endif()
+# ---------------------------------------------------------------------------
+# datazoo-http -- everything this extension sends goes through it: requests,
+# retries, connections, tokens and the browser sign-in (docs/hld.md, 6).
+# Pinned by commit: each consumer upgrades on its own schedule. Native only,
+# so there is no WebAssembly build of this extension.
+# ---------------------------------------------------------------------------
+set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+add_subdirectory(datazoo-http)
 
 # ---------------------------------------------------------------------------
 # Pure-logic sources: no `#include "duckdb.hpp"`, no I/O. Compiled into BOTH
@@ -118,6 +114,8 @@ file(GLOB DUCKDB_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_auth.cpp
     src/sharepoint_delegated_flow.cpp
     src/sharepoint_client.cpp
+    src/sharepoint_wire.cpp
+    src/sharepoint_http.cpp
     src/sharepoint_preauth.cpp
     src/sharepoint_stats.cpp
     src/sharepoint_filesystem.cpp
@@ -148,9 +146,12 @@ target_compile_features(${LOADABLE_EXTENSION_NAME} PRIVATE cxx_std_17)
 target_link_libraries(${EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto)
 target_link_libraries(${LOADABLE_EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto)
 if(NOT EMSCRIPTEN)
-  target_link_libraries(${EXTENSION_NAME} posthog_telemetry datazoo_oauth2)
-  target_link_libraries(${LOADABLE_EXTENSION_NAME} posthog_telemetry datazoo_oauth2)
+  target_link_libraries(${EXTENSION_NAME} posthog_telemetry)
+  target_link_libraries(${LOADABLE_EXTENSION_NAME} posthog_telemetry)
 endif()
+foreach(t ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
+  target_link_libraries(${t} datazoo_http_duckdb datazoo_http_transport datazoo_oauth2)
+endforeach()
 
 # DuckDB 2.0's bundled httplib reads the macOS keychain whenever it is built
 # with OpenSSL (CPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN is automatic there),
