@@ -33,6 +33,7 @@
 
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include "httplib.hpp"
+#include "sharepoint_tls.hpp"
 
 #include <picojson.h>
 
@@ -127,6 +128,7 @@ duckdb_httplib_openssl::Client MakeClient(const string &base_url) {
 	cli.set_follow_location(false);
 	cli.set_connection_timeout(30);
 	cli.set_read_timeout(120);
+	PrepareClient(cli);
 	return cli;
 }
 
@@ -139,6 +141,7 @@ using TokenErrorFormatter = std::function<string(int, const string &)>;
 picojson::object PostToken(const string &login_endpoint, const string &tenant,
                            const duckdb_httplib_openssl::Params &params, const TokenErrorFormatter &on_error) {
 	IncrementCounter(Counter::TOKEN_REQUEST);
+	HoldSigpipe hold; // until the client is gone
 	auto cli = MakeClient(login_endpoint);
 	string path = "/" + tenant + "/oauth2/v2.0/token";
 	// Throttling / 5xx / transport failures on the token endpoint are retried
@@ -433,6 +436,7 @@ SecretMatch LookupSecret(optional_ptr<FileOpener> opener, const string &path) {
 // throw naming `what`. A 404 says `not_found` instead.
 picojson::object GraphGetObject(const string &graph_endpoint, const string &token, const string &path,
                                 const string &what, const string &not_found) {
+	HoldSigpipe hold; // until the client is gone
 	auto cli = MakeClient(graph_endpoint);
 	duckdb_httplib_openssl::Headers headers = {{"Authorization", "Bearer " + token}};
 	duckdb_httplib_openssl::Result res;
@@ -722,7 +726,9 @@ ChainToken ManagedIdentityToken(ChainSource source, const ChainEnv &env, const s
 		path = "/metadata/identity/oauth2/token";
 		headers.emplace("Metadata", "true");
 	}
+	HoldSigpipe hold; // until the client is gone
 	duckdb_httplib_openssl::Client cli(base.c_str());
+	PrepareClient(cli);
 	cli.set_connection_timeout(1);
 	cli.set_read_timeout(10);
 	cli.set_follow_location(false);

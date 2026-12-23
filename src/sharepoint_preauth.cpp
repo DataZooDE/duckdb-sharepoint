@@ -14,6 +14,7 @@
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include "httplib.hpp"
 #include "duckdb_compat/httplib.hpp"
+#include "sharepoint_tls.hpp"
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -174,6 +175,7 @@ BioPtr ConnectWithDeadline(const std::string &host, int port, Clock::time_point 
 	    !SetSocketTimeouts(fd, MillisLeft(deadline))) {
 		ThrowTransport("socket timeout setup", host);
 	}
+	NoSigpipeOnSocket(fd);
 	BIO_set_nbio(conn.get(), 0);
 	fd_out = fd;
 	return conn;
@@ -214,6 +216,8 @@ RawHttpResponse PreauthenticatedRequest(const std::string &method, const std::st
 	// per-read timeout alone resets on every byte).
 	const auto deadline = Clock::now() + std::chrono::seconds(timeout_seconds);
 	int fd = -1;
+	// Declared before the BIOs: freeing them writes a close_notify.
+	HoldSigpipe hold;
 	// TCP first (bounded, timeouts installed), THEN TLS on top, so the
 	// handshake itself is bounded too.
 	BioPtr conn = ConnectWithDeadline(host, port, deadline, fd);

@@ -1132,3 +1132,13 @@ TO 'Orders' (FORMAT sharepoint_list);                                           
   - A 401 or 403 names `Mail.Read`, and the application access policy that
     may leave this mailbox out.
 - **Not yet.** `messages/delta`, attachments and sending mail.
+
+## Note: a broken TLS connection and SIGPIPE
+
+OpenSSL writes without MSG_NOSIGNAL. A request or a close_notify into a
+connection the peer has dropped raises SIGPIPE, which the DuckDB CLI does not
+ignore: it exits without a message. Every TLS connection of the extension
+therefore holds SIGPIPE back in the calling thread while it is in use and while
+it is freed (`src/include/sharepoint_tls.hpp`; macOS: SO_NOSIGPIPE), never with
+a process-wide handler. That includes the kept Graph connections, which are
+freed at thread exit. `scripts/test_broken_tls.py` breaks each one.

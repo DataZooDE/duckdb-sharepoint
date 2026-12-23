@@ -15,6 +15,7 @@
 
 #define CPPHTTPLIB_OPENSSL_SUPPORT
 #include "httplib.hpp"
+#include "sharepoint_tls.hpp"
 
 #include <picojson.h>
 
@@ -74,14 +75,16 @@ namespace {
 // on a socket with no receive timeout. Microsoft's front door never replies,
 // so every DuckDB worker thread hung for ~120 s at shutdown (found with gdb:
 // __call_tls_dtors -> ssl3_shutdown -> read). Shutting down the READ side
-// first makes that read return EOF at once; writes are untouched, so there is
-// no SIGPIPE risk.
+// first makes that read return EOF at once. The close_notify is still written,
+// into a connection the server may have dropped meanwhile: that raises SIGPIPE
+// and ended DuckDB at exit, so it is held back here too.
 struct GraphConnectionHolder {
 	unique_ptr<duckdb_httplib_openssl::Client> client;
 	~GraphConnectionHolder() {
 		if (!client) {
 			return;
 		}
+		HoldSigpipe hold;
 		const auto sock = client->socket();
 		if (sock != INVALID_SOCKET) {
 #ifdef _WIN32
@@ -90,6 +93,7 @@ struct GraphConnectionHolder {
 			::shutdown(sock, SHUT_RD);
 #endif
 		}
+		client.reset(); // here, while SIGPIPE is held back
 	}
 };
 
@@ -98,6 +102,7 @@ duckdb_httplib_openssl::Client &GraphConnection(const string &base_url) {
 	auto &holder = connections[base_url];
 	if (!holder.client) {
 		holder.client = make_uniq<duckdb_httplib_openssl::Client>(base_url.c_str());
+		PrepareClient(*holder.client);
 		// Redirects are handled explicitly where Graph issues them (the
 		// /content download): the target is a pre-authenticated URL that must
 		// be https and must not receive the bearer token.
@@ -188,7 +193,12 @@ duckdb_httplib_openssl::Result SendWithRetry(TokenSource &tokens, duckdb_httplib
                                              bool idempotent = true) {
 	bool refreshed = false;
 	for (int attempt = 1;; attempt++) {
-		auto res = send();
+		// Only around the request: a token refresh may start `az`, which
+		// must not inherit a blocked SIGPIPE.
+		auto res = [&] {
+			HoldSigpipe hold;
+			return send();
+		}();
 		const auto kind = res ? ClassifyGraphError(res->status, ErrorCode(res->body)) : GraphErrorKind::OTHER;
 		if (kind == GraphErrorKind::UNAUTHENTICATED && !refreshed) {
 			refreshed = true;

@@ -237,6 +237,12 @@ jobs:
           duckdb -noheader -list -c "SELECT version();"
       - name: Shipped artifact loads in a stock duckdb
         run: make smoke_loadable
+      # sudo: the test makes its own network namespace, which Ubuntu runners
+      # deny to unprivileged users.
+      - name: A broken TLS connection does not end DuckDB
+        run: |
+          sudo python3 scripts/test_broken_tls.py \
+            "$PWD/build/release/extension/sharepoint/sharepoint.duckdb_extension" /usr/local/bin/duckdb
 
   # ---------------------------------------------------------------------------
   # The real thing. Needs secrets, so it cannot run on fork PRs.
