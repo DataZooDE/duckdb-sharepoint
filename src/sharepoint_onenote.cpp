@@ -167,8 +167,7 @@ unique_ptr<FunctionData> PagesBind(ClientContext &context, TableFunctionBindInpu
 		if (auto v = duckdb_compat::FindNamedParameter(input.named_parameters, "content")) {
 			with_content = !v->IsNull() && BooleanValue::Get(*v);
 		}
-		auto opener = ClientData::Get(context).file_opener.get();
-		auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME, site.empty());
+		auto auth = GetAuthContext(context, site.empty());
 		GraphClient client(auth);
 		const string base = OneNoteBase(client, auth, site);
 		auto data = make_uniq<RowsBindData>();
@@ -331,8 +330,7 @@ unique_ptr<GlobalFunctionData> OneNoteWriteInitGlobal(ClientContext &context, Fu
 	auto &bind = bind_p.Cast<OneNoteWriteBindData>();
 	auto g = make_uniq<OneNoteWriteGlobalState>();
 	DATAZOO_GUARDED_BLOCK(SHAREPOINT_BANNER, {
-		auto opener = ClientData::Get(context).file_opener.get();
-		g->auth = GetAuthContext(opener, SHAREPOINT_SCHEME, bind.site.empty());
+		g->auth = GetAuthContext(context, bind.site.empty());
 		GraphClient client(g->auth);
 		g->base = OneNoteBase(client, g->auth, bind.site);
 		const auto &t = bind.target;

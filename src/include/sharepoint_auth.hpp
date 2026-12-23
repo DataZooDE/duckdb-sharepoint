@@ -4,37 +4,32 @@
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/string.hpp"
 
+namespace datazoo {
+namespace http {
+class Authenticator;
+} // namespace http
+} // namespace datazoo
+
 namespace duckdb {
 
+class ClientContext;
 class FileOpener;
 
 namespace sharepoint {
 
-// ---------------------------------------------------------------------------
-// Where a bearer token comes from. A file handle can outlive the token it was
-// opened with (a long scan, an ATTACHed database kept open for hours), so
-// handles hold a SOURCE, not a token: every request asks it for a token that
-// is valid now, and it re-mints shortly before expiry.
-// ---------------------------------------------------------------------------
-class TokenSource {
-public:
-	virtual ~TokenSource() = default;
-	//! A token valid for at least the next minute (served from the shared
-	//! token cache; minted when absent or about to expire).
-	virtual string Token() = 0;
-	//! After a 401 on `rejected`: return a newer token if another thread has
-	//! already replaced it, else discard the cached one and mint a new one.
-	virtual string Refresh(const string &rejected) = 0;
-};
+class RequestScope;
 
 // ---------------------------------------------------------------------------
 // Everything a Graph call needs to identify itself and locate its data,
 // resolved from the active `sharepoint` secret. Cheap to copy: built per
-// open, holds the token source and the drive it addresses.
+// open, holds the login and the drive it addresses.
 // ---------------------------------------------------------------------------
 struct AuthContext {
-	//! Supplies `Authorization: Bearer <token>` for each request.
-	shared_ptr<TokenSource> tokens;
+	//! The query the requests are made for.
+	shared_ptr<RequestScope> scope;
+	//! Supplies `Authorization: Bearer <token>` for each request to Graph, or to
+	//! the SharePoint host of GetSharepointRestAuth.
+	shared_ptr<datazoo::http::Authenticator> login;
 	//! The Graph drive id (`b!...`) every path hangs off. Resolved from the
 	//! secret's DRIVE_ID, or derived from SITE_ID (the site's default document
 	//! library) when only a site was given.
@@ -76,6 +71,12 @@ struct AuthContext {
 //! DRIVE_ID or SITE_ID) is accepted with an empty drive_id -- for the
 //! discovery functions that find one (#95).
 AuthContext GetAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive = true);
+//! For a function on something else than files (a list, mail, ...), which hangs
+//! off the secret of the drive root. Throws if enable_external_access is off.
+AuthContext GetAuthContext(ClientContext &context, bool require_drive = true);
+//! For a function that names a file or a folder. With enable_external_access
+//! off it has to be in allowed_directories or allowed_paths.
+AuthContext GetFileAuthContext(ClientContext &context, const string &path);
 
 //! A path as the filesystem works on it (#95): `path` is a sharepoint://
 //! path on `auth.drive_id`. A sharepoint:// path is itself, on the secret's
@@ -88,18 +89,21 @@ struct ResolvedPath {
 	string web_prefix;
 };
 ResolvedPath ResolveSharepointPath(optional_ptr<FileOpener> opener, const string &path);
+//! For a function: see GetFileAuthContext.
+ResolvedPath ResolveSharepointPath(ClientContext &context, const string &path);
+//! For removing a file: also after the query was stopped (RequestScope::OutliveQuery).
+ResolvedPath ResolvePathToRemove(optional_ptr<FileOpener> opener, const string &path);
 
 //! `root_relative` (a path in target's drive) as the caller wrote paths: a
 //! browser URL under the same library, or a sharepoint:// path.
 string WebPathOf(const ResolvedPath &target, const string &root_relative);
 
-//! The secret in scope for `path`, as a token source for SharePoint's own
-//! REST API on `host` ("contoso.sharepoint.com"; #97: list attachments, which
-//! Graph has no API for). Same credentials, resource https://<host>.
+//! The secret of the drive root, for SharePoint's own REST API on `host`
+//! ("contoso.sharepoint.com"; #97: list attachments, which Graph has no API
+//! for). Same credentials, resource https://<host>; no drive.
 //! `client_secret_app` is set for PROVIDER client_credentials, whose app-only
 //! tokens that API refuses -- for the error message.
-shared_ptr<TokenSource> GetSharepointRestTokens(optional_ptr<FileOpener> opener, const string &path,
-                                                const string &host, bool &client_secret_app);
+AuthContext GetSharepointRestAuth(ClientContext &context, const string &host, bool &client_secret_app);
 
 //! True if any `sharepoint` secret exists at all (whatever its scope). Lets
 //! FileExists answer core's speculative probes with false when the extension

@@ -351,7 +351,9 @@ COPY forecast TO 'Finance/plan.xlsx' (FORMAT excel_table, TABLE 'Forecast', OVER
 ```
 
 A `COPY` that fails part-way leaves the workbook in place. There is no
-rollback: rows already sent before the error stay written.
+rollback: rows already sent before the error stay written. If the network is
+down when it ends, the workbook may stay locked for some minutes, until Graph
+ends the session by itself.
 
 Dates, timestamps and times are written with a date format, so they read back
 typed. Text stays text: `=1+1` doesn't become a formula, and `00123` doesn't
@@ -471,6 +473,7 @@ own API. That API does **not** accept a client secret: use a certificate
 needs a permission of the SharePoint API itself -- *Office 365 SharePoint
 Online* -> *Application* -> `Sites.Read.All` (or `Sites.Selected` with a
 grant) -- in addition to Graph's. Read-only: attachments can't be added.
+An attachment is held in memory whole; SharePoint allows up to 250 MB each.
 
 ### What's in a library: `read_sharepoint_files`
 
@@ -766,7 +769,8 @@ SELECT * FROM read_csv('sharepoint://Shared/report.csv');
 The sign-in runs once, on first use. The refresh token is then stored in the
 secret (on disk for a `PERSISTENT` one, redacted in `duckdb_secrets()`) and
 refreshed silently from then on. `sharepoint_device_code_timeout_seconds`
-bounds the wait. Pass `REFRESH_TOKEN` to skip the sign-in entirely, e.g. with
+bounds the wait. The browser sign-in waits for five minutes. Ctrl-C ends both.
+Pass `REFRESH_TOKEN` to skip the sign-in entirely, e.g. with
 a token from `make delegated_login`, which writes it to the git-ignored
 `.env.sharepoint.delegated` and never to the terminal.
 
@@ -810,7 +814,7 @@ App-only, `sharepoint_sites()` needs `Sites.Read.All` (or `Sites.ReadWrite.All`)
 | `AADSTS700016` | no app with this client ID in this tenant | copy both IDs from the same app's *Overview* page; use the *Application (client) ID*, not the *Object ID* |
 | `AADSTS7000218` | the app is not a public client | *Authentication → Allow public client flows* → **Enabled**, then **Save** |
 | `AADSTS50173` / `invalid_grant` | the refresh token expired or was revoked | sign in again (recreate the secret without `REFRESH_TOKEN`) |
-| HTTP 403 `accessDenied` | the app lacks a permission, or (with `Sites.Selected`) this site | add it under *API permissions* and click **Grant admin consent** (it shows *Not granted* until then); or grant the site (see *Least privilege*) |
+| HTTP 403 `accessDenied` | the app lacks a permission, or (with `Sites.Selected`) this site | add it under *API permissions* and click **Grant admin consent** (it shows *Not granted* until then); or grant the site (see *Least privilege*). Then run the statement again: it asks for a new token |
 | `site '…' not found` (`itemNotFound`) | no such site at that path, or (with `Sites.Selected`, if Graph hides it) the app was not granted it | check the name; or grant the site (see *Least privilege*) |
 
 > The option is `GRAPH_SCOPE`, **not** `SCOPE`: DuckDB's `CREATE SECRET`
@@ -840,9 +844,21 @@ SELECT * FROM sharepoint_stats();   -- token_request, stat, read_range, list_pag
 
 Graph throttles SharePoint aggressively. Every call is retried with jittered
 exponential backoff (500 ms → 20 s, honouring `Retry-After`), and the
-`throttled` / `retries` counters show it happening. Requests that must not
+`throttled` / `retries` counters show it happening. A pause that Graph asks
+for holds back all requests of the same login. Requests that must not
 run twice, such as adding rows to a table or creating list items, are
-re-sent only when Graph refused them, never after an ambiguous failure.
+re-sent only when Graph refused them. After an ambiguous failure, the error
+says that the write may have been applied.
+
+DuckDB's log shows each request, without tokens and without the values in its
+query:
+
+```sql
+CALL enable_logging('HTTP', storage = 'memory');
+SELECT * FROM read_csv('sharepoint://Shared/report.csv');
+SELECT message FROM duckdb_logs WHERE type = 'HTTP';
+```
+
 Errors carry Graph's own error code, e.g. `HTTP 409 (conflict,
 nameAlreadyExists): …`. They raise `PermissionException` for a 403 and
 `InvalidInputException` for a 400.
@@ -854,6 +870,16 @@ nameAlreadyExists): …`. They raise `PermissionException` for a 403 and
   a 373 MiB `COPY` peaks at about 120 MiB RSS. The file is published only when
   it is closed: an overwritten file keeps its old content until then, and a
   write that fails part-way publishes nothing.
+- **A `COPY` into several files that fails or is stopped** (Ctrl-C,
+  `max_execution_time`) removes those it had finished, which takes a moment if
+  there are many. Without a connection it gives up after half a minute, and
+  they stay. DuckDB 1.5.6 never removes them, on a local disk neither.
+- **Replacing a file in the library's root on DuckDB 1.5.6.** `COPY … TO
+  'sharepoint://report.csv'` fails with *Cannot open file
+  "sharepoint:/tmp_report.csv"* if the file exists: DuckDB 1.5.6 builds a wrong
+  name for its temporary file. Add `USE_TMP_FILE false`, or use a folder.
+- **Answers over 512 MiB** are refused, so that no answer fills the memory.
+  Files are read in blocks and are not affected.
 - **Memory on DuckDB 2.0.** The 120 MiB figure is for DuckDB v1.5.6. DuckDB 2.0
   writes `COPY` output through a new asynchronous writer that queues data faster
   than an upload drains it, so peak memory grows with the file: a 124 MiB `COPY`
@@ -899,6 +925,10 @@ credentials elsewhere. Access tokens are held in memory only. Refresh tokens
 are stored only in a `PERSISTENT` secret, in DuckDB's secret directory (see
 [Authentication](#authentication)). Telemetry never includes your data,
 paths, table or list names, or SQL.
+
+`SET enable_external_access = false` stops every request to Microsoft: files,
+functions, `COPY` and attached sites. Files below `allowed_directories` or in
+`allowed_paths` stay reachable. It does not cover the telemetry event at load.
 
 ## How it works
 

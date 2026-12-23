@@ -23,11 +23,6 @@ TEST_CASE("ChainOrder follows DefaultAzureCredential, skipping what is not confi
 	REQUIRE(ChainOrder(env).front() == ChainSource::APP_SERVICE);
 }
 
-TEST_CASE("GraphResource: the resource a managed identity is asked for", "[chain]") {
-	REQUIRE(GraphResource("https://graph.microsoft.com") == "https://graph.microsoft.com");
-	REQUIRE(GraphResource("https://graph.microsoft.us/") == "https://graph.microsoft.us");
-}
-
 TEST_CASE("ManagedIdentityQuery: IMDS and App Service forms, user-assigned optional", "[chain]") {
 	REQUIRE(ManagedIdentityQuery(ChainSource::IMDS, "https://graph.microsoft.com", "") ==
 	        "api-version=2018-02-01&resource=https%3A%2F%2Fgraph.microsoft.com");

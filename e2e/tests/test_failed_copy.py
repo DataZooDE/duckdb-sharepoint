@@ -135,3 +135,22 @@ def test_a_failed_copy_closes_its_workbook_session(graph, scratch, sql, secret_s
         time.sleep(3)
     assert r.status_code in (200, 204), f"the workbook stayed locked after the failed COPY: {statuses}"
     assert graph.stat(path) is None
+
+
+def test_a_failed_copy_keeps_the_file_it_was_to_replace(graph, scratch, sql, secret_sql, duckdb_cli, isolated_home,
+                                                        tmp_path):
+    """Without a temporary file DuckDB v1.5.6 names the target itself in its cleanup."""
+    path = f"{scratch}/old.csv"
+    sql(f"{secret_sql} COPY (SELECT 42 AS n) TO 'sharepoint://{path}' (FORMAT csv);")
+    before = graph.stat(path)
+    statements = f"""{secret_sql}
+        SET threads = 1;
+        COPY ({FAILING_QUERY}) TO 'sharepoint://{path}' (FORMAT csv, USE_TMP_FILE false);
+    """
+    proc = subprocess.run([str(duckdb_cli), "-noheader", "-list"], input=statements, capture_output=True,
+                          text=True, timeout=600, env=isolated_home, cwd=tmp_path)
+    out = scrub(proc.stdout + proc.stderr)
+    assert "boom" in out, out
+    after = graph.stat(path)
+    assert after is not None, "the failed COPY removed the old file"
+    assert after["id"] == before["id"] and after["size"] == before["size"]

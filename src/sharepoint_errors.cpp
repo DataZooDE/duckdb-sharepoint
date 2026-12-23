@@ -43,12 +43,9 @@ GraphErrorKind ClassifyGraphError(int http_status, const std::string &graph_erro
 	return GraphErrorKind::OTHER;
 }
 
-bool IsRetryable(GraphErrorKind kind) {
-	return kind == GraphErrorKind::THROTTLED || kind == GraphErrorKind::SERVER;
-}
-
-bool IsRetryableWhenNotIdempotent(GraphErrorKind kind) {
-	return kind == GraphErrorKind::THROTTLED;
+bool IsBareUnavailable(int http_status, bool names_a_pause, const std::string &graph_error_code) {
+	return http_status == 503 && !names_a_pause &&
+	       ClassifyGraphError(400, graph_error_code) != GraphErrorKind::THROTTLED; // by the code alone
 }
 
 const char *GraphErrorKindName(GraphErrorKind kind) {
@@ -87,10 +84,11 @@ GraphExceptionType ExceptionTypeFor(GraphErrorKind kind) {
 }
 
 std::string FormatGraphError(const std::string &op, int http_status, const std::string &graph_error_code,
-                             const std::string &graph_message) {
+                             const std::string &graph_message, bool names_a_pause) {
 	const auto kind = ClassifyGraphError(http_status, graph_error_code);
 	std::string out = "sharepoint: " + op + " failed: HTTP " + std::to_string(http_status) + " (" +
-	                  GraphErrorKindName(kind);
+	                  (IsBareUnavailable(http_status, names_a_pause, graph_error_code) ? "unavailable"
+	                                                                                   : GraphErrorKindName(kind));
 	if (!graph_error_code.empty()) {
 		out += ", " + graph_error_code;
 	}

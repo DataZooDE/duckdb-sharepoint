@@ -35,7 +35,9 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/storage/database_size.hpp"
@@ -809,6 +811,16 @@ public:
 		update.children.push_back(plan);
 		return update;
 	}
+	//! DuckDB's own takes the bind data of any scan for that of its tables and
+	//! writes into it.
+	unique_ptr<LogicalOperator> BindCreateIndex(Binder &, CreateStatement &, TableCatalogEntry &,
+	                                            unique_ptr<LogicalOperator>) override {
+		ReadOnly("CREATE INDEX");
+	}
+	unique_ptr<LogicalOperator> BindAlterAddIndex(Binder &, TableCatalogEntry &, unique_ptr<LogicalOperator>,
+	                                              unique_ptr<CreateIndexInfo>, unique_ptr<AlterTableInfo>) override {
+		ReadOnly("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE");
+	}
 	DatabaseSize GetDatabaseSize(ClientContext &) override {
 		return DatabaseSize();
 	}
@@ -829,10 +841,9 @@ private:
 		if (workbooks_loaded) {
 			return;
 		}
-		auto opener = ClientData::Get(context).file_opener.get();
 		const string folder = string(SHAREPOINT_SCHEME) + workbooks;
 		// GraphClient keeps a reference to its auth context: it must outlive it.
-		const auto auth = GetAuthContext(opener, folder);
+		const auto auth = GetFileAuthContext(context, folder);
 		GraphClient client(auth);
 		auto parsed = ParseSharepointUri(folder);
 		if (!parsed.ok || parsed.uri.kind != SharepointUriKind::PATH) {
@@ -913,10 +924,11 @@ string SiteOfPath(const string &path) {
 	return site;
 }
 
-unique_ptr<Catalog> SharepointAttach(optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db,
+unique_ptr<Catalog> SharepointAttach(optional_ptr<StorageExtensionInfo>, ClientContext &context, AttachedDatabase &db,
                                      const string &, AttachInfo &info, AttachOptions &) {
 	unique_ptr<Catalog> result;
 	DATAZOO_GUARDED_BLOCK(SHAREPOINT_BANNER, {
+		RequestScope(context, string()).RequireAccess(); // no request yet, but it could do nothing
 		string workbooks;
 		for (auto &option : info.options) {
 			if (StringUtil::CIEquals(option.first, "workbooks")) {

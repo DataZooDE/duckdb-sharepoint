@@ -43,16 +43,6 @@ enum class GraphErrorKind {
 //! a 400 carrying `activityLimitReached` is really throttling).
 GraphErrorKind ClassifyGraphError(int http_status, const std::string &graph_error_code);
 
-//! True for kinds a caller may retry (after any Retry-After delay): THROTTLED
-//! and SERVER. UNAUTHENTICATED is retryable exactly once after a token
-//! refresh, which is a different path, so it is NOT included here.
-bool IsRetryable(GraphErrorKind kind);
-
-//! For a request that must not be applied twice (a workbook rows/add or
-//! tables/add): re-send only when Graph refused it (throttling), never after a
-//! 5xx or a lost reply, which may have been applied.
-bool IsRetryableWhenNotIdempotent(GraphErrorKind kind);
-
 //! A short, stable, credential-free label for a kind -- used to build
 //! exception messages on the DuckDB side.
 const char *GraphErrorKindName(GraphErrorKind kind);
@@ -63,11 +53,16 @@ const char *GraphErrorKindName(GraphErrorKind kind);
 enum class GraphExceptionType { IO, PERMISSION, INVALID_INPUT };
 GraphExceptionType ExceptionTypeFor(GraphErrorKind kind);
 
+//! A 503 that neither names a pause nor carries one of Graph's throttling codes:
+//! a gateway may send it after Graph has acted.
+bool IsBareUnavailable(int http_status, bool names_a_pause, const std::string &graph_error_code);
+
 //! One-line exception text: "sharepoint: <op> failed: HTTP <status> (<kind>[,
 //! <graph code>])[: <graph message>]". Graph's message is single-lined and
 //! truncated; it never carries credentials (Graph does not echo tokens).
+//! `names_a_pause`: the reply has a Retry-After.
 std::string FormatGraphError(const std::string &op, int http_status, const std::string &graph_error_code,
-                             const std::string &graph_message);
+                             const std::string &graph_message, bool names_a_pause = false);
 
 // ---------------------------------------------------------------------------
 // Retry policy, as in the sibling gdrive: up to kMaxGraphAttempts attempts per

@@ -5,11 +5,11 @@
 #include "sharepoint_errors.hpp"
 #include "sharepoint_glob.hpp"
 #include "sharepoint_identity.hpp"
-#include "sharepoint_rawhttp.hpp"
 #include "sharepoint_upload.hpp"
 #include "sharepoint_uri.hpp"
 #include "sharepoint_version.hpp"
 
+#include <chrono>
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
 #include <cctype>
@@ -233,25 +233,6 @@ TEST_CASE("content-range header is byte-inclusive", "[upload]") {
 	REQUIRE(UploadContentRange(655360, 344640, 1000000) == "bytes 655360-999999/1000000");
 }
 
-TEST_CASE("absolute upload URL splits into origin and path", "[upload]") {
-	std::string origin, rest;
-	REQUIRE(SplitAbsoluteUrl("https://host.sharepoint.com/_api/v2.0/drive/items/x/upload?guid=abc", origin, rest));
-	REQUIRE(origin == "https://host.sharepoint.com");
-	REQUIRE(rest == "/_api/v2.0/drive/items/x/upload?guid=abc");
-
-	REQUIRE(SplitAbsoluteUrl("https://host:8443/p", origin, rest));
-	REQUIRE(origin == "https://host:8443");
-	REQUIRE(rest == "/p");
-
-	// No path -> the remainder defaults to "/".
-	REQUIRE(SplitAbsoluteUrl("https://host.example.com", origin, rest));
-	REQUIRE(origin == "https://host.example.com");
-	REQUIRE(rest == "/");
-
-	// A bare path is not an absolute URL.
-	REQUIRE_FALSE(SplitAbsoluteUrl("/just/a/path", origin, rest));
-}
-
 TEST_CASE("only https URLs are followed or uploaded to", "[upload]") {
 	// A redirect target / uploadUrl is itself a credential (tempauth), so a
 	// downgrade to plain http must never be followed.
@@ -443,26 +424,12 @@ TEST_CASE("graph errors classify by status and code", "[errors]") {
 	// A 400 that is really throttling, per the code.
 	REQUIRE(ClassifyGraphError(400, "activityLimitReached") == GraphErrorKind::THROTTLED);
 	REQUIRE(ClassifyGraphError(200, "") == GraphErrorKind::OK);
-	REQUIRE(IsRetryable(GraphErrorKind::THROTTLED));
-	REQUIRE_FALSE(IsRetryable(GraphErrorKind::UNAUTHENTICATED));
 }
 
 TEST_CASE("a plain 400 is the caller's bad request, not 'error'", "[errors]") {
 	REQUIRE(ClassifyGraphError(400, "invalidRequest") == GraphErrorKind::BAD_REQUEST);
 	REQUIRE(ClassifyGraphError(400, "") == GraphErrorKind::BAD_REQUEST);
-	REQUIRE_FALSE(IsRetryable(GraphErrorKind::BAD_REQUEST));
 	REQUIRE(ClassifyGraphError(418, "") == GraphErrorKind::OTHER);
-}
-
-TEST_CASE("a request that is not idempotent is re-sent only when Graph refused it", "[errors]") {
-	// Throttling (429/503) means Graph did not apply the request: safe to send
-	// again. A 5xx may have been applied before it failed -- re-sending a
-	// rows/add would append the rows twice.
-	REQUIRE(IsRetryableWhenNotIdempotent(GraphErrorKind::THROTTLED));
-	REQUIRE_FALSE(IsRetryableWhenNotIdempotent(GraphErrorKind::SERVER));
-	REQUIRE_FALSE(IsRetryableWhenNotIdempotent(GraphErrorKind::BAD_REQUEST));
-	REQUIRE_FALSE(IsRetryableWhenNotIdempotent(GraphErrorKind::OTHER));
-	REQUIRE(IsRetryable(GraphErrorKind::SERVER)); // unchanged for idempotent requests
 }
 
 TEST_CASE("errors map to DuckDB exception types", "[errors]") {
@@ -503,7 +470,10 @@ TEST_CASE("backoff doubles from 500 ms, caps at 20 s, honours Retry-After", "[er
 TEST_CASE("graph error messages carry the code and stay one line", "[errors]") {
 	const auto msg = FormatGraphError("move 'a' -> 'b'", 409, "nameAlreadyExists", "Name already exists");
 	REQUIRE(msg == "sharepoint: move 'a' -> 'b' failed: HTTP 409 (conflict, nameAlreadyExists): Name already exists");
-	REQUIRE(FormatGraphError("stat 'x'", 503, "", "") == "sharepoint: stat 'x' failed: HTTP 503 (throttled)");
+	REQUIRE(FormatGraphError("stat 'x'", 503, "", "") == "sharepoint: stat 'x' failed: HTTP 503 (unavailable)");
+	REQUIRE(FormatGraphError("x", 503, "", "", true) == "sharepoint: x failed: HTTP 503 (throttled)");
+	REQUIRE(FormatGraphError("x", 503, "serviceNotAvailable", "") ==
+	        "sharepoint: x failed: HTTP 503 (throttled, serviceNotAvailable)");
 	// Graph's message is truncated and newline-free.
 	const auto long_msg = FormatGraphError("op", 400, "invalidRequest", std::string(1000, 'm') + "\nsecond line");
 	REQUIRE(long_msg.size() < 400);
@@ -525,145 +495,6 @@ TEST_CASE("a 403 says how to grant access, including Sites.Selected", "[errors]"
 // 1.5) re-sorts a request's query parameters, and SharePoint's signed
 // download/upload URLs then answer 401 -- so these are sent byte for byte.
 // ---------------------------------------------------------------------------
-TEST_CASE("raw request keeps the target byte for byte", "[rawhttp]") {
-	std::string req;
-	const std::string target = "/_layouts/15/download.aspx?UniqueId=abc&Translate=false&tempauth=v1.x&ApiVersion=2.0";
-	REQUIRE(BuildRawHttpRequest("GET", "tenant.sharepoint.com", 443, target, {{"Range", "bytes=0-4"}}, "", req));
-	REQUIRE(req == "GET " + target +
-	                   " HTTP/1.1\r\nHost: tenant.sharepoint.com\r\nConnection: close\r\nRange: bytes=0-4\r\n"
-	                   "Content-Length: 0\r\n\r\n");
-
-	REQUIRE(BuildRawHttpRequest("PUT", "h", 443, "/u?a=1", {}, "xyz", req));
-	REQUIRE(req.size() >= 3);
-	REQUIRE(req.substr(req.size() - 3) == "xyz");
-	REQUIRE(req.find("Content-Length: 3\r\n") != std::string::npos);
-}
-
-TEST_CASE("raw request refuses header and request-line injection", "[rawhttp]") {
-	std::string req;
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "/a b", {}, "", req));
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "/a\r\nX: y", {}, "", req));
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "no-leading-slash", {}, "", req));
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h\r\nX: y", 443, "/", {}, "", req));
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "/", {{"Range", "bytes=0-1\r\nEvil: 1"}}, "", req));
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "/", {{"Bad Name", "v"}}, "", req));
-	REQUIRE_FALSE(BuildRawHttpRequest("G T", "h", 443, "/", {}, "", req));
-}
-
-TEST_CASE("raw response parses content-length, chunked and EOF bodies", "[rawhttp]") {
-	RawHttpResponse r;
-	REQUIRE(ParseRawHttpResponse("HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\n"
-	                             "Content-Range: bytes 0-4/11\r\n\r\nhelloEXTRA",
-	                             r));
-	REQUIRE(r.status == 206);
-	REQUIRE(r.body == "hello");
-	REQUIRE(r.Header("content-range") == "bytes 0-4/11");
-
-	REQUIRE(ParseRawHttpResponse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
-	                             "5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n",
-	                             r));
-	REQUIRE(r.status == 200);
-	REQUIRE(r.body == "hello world");
-
-	// Neither header: the body runs to connection close.
-	REQUIRE(ParseRawHttpResponse("HTTP/1.1 202 Accepted\r\nX: y\r\n\r\n{\"a\":1}", r));
-	REQUIRE(r.status == 202);
-	REQUIRE(r.body == "{\"a\":1}");
-
-	// Truncated: promised more bytes than arrived.
-	REQUIRE_FALSE(ParseRawHttpResponse("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort", r));
-	REQUIRE_FALSE(ParseRawHttpResponse("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel", r));
-	REQUIRE_FALSE(ParseRawHttpResponse("garbage", r));
-	REQUIRE_FALSE(ParseRawHttpResponse("HTTP/1.1 200 OK\r\nContent-Length: 5", r)); // no end of head
-}
-
-TEST_CASE("https origin splits into host and port", "[rawhttp]") {
-	std::string host;
-	int port = 0;
-	REQUIRE(SplitHttpsOrigin("https://tenant.sharepoint.com", host, port));
-	REQUIRE(host == "tenant.sharepoint.com");
-	REQUIRE(port == 443);
-	REQUIRE(SplitHttpsOrigin("https://h:8443", host, port));
-	REQUIRE(host == "h");
-	REQUIRE(port == 8443);
-	REQUIRE_FALSE(SplitHttpsOrigin("http://h", host, port));
-	REQUIRE_FALSE(SplitHttpsOrigin("https://", host, port));
-	REQUIRE_FALSE(SplitHttpsOrigin("https://h:0", host, port));
-	REQUIRE_FALSE(SplitHttpsOrigin("https://h:99999", host, port));
-	REQUIRE_FALSE(SplitHttpsOrigin("https://h:x", host, port));
-}
-
-TEST_CASE("raw request: reserved headers, non-ASCII values, Host port", "[rawhttp]") {
-	std::string req;
-	// The builder owns framing and routing headers; a caller copy would smuggle.
-	for (const char *h : {"Content-Length", "transfer-encoding", "Host", "Connection"}) {
-		INFO(h);
-		REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "/", {{h, "1"}}, "", req));
-	}
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 443, "/", {{"X", "caf\xc3\xa9"}}, "", req));
-	REQUIRE(BuildRawHttpRequest("GET", "h", 8443, "/", {}, "", req));
-	REQUIRE(req.find("Host: h:8443\r\n") != std::string::npos);
-	REQUIRE_FALSE(BuildRawHttpRequest("GET", "h", 0, "/", {}, "", req));
-}
-
-TEST_CASE("raw response framing is strict", "[rawhttp]") {
-	RawHttpResponse r;
-	// Conflicting framing is refused rather than guessed at.
-	REQUIRE_FALSE(ParseRawHttpResponse("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab", r));
-	REQUIRE_FALSE(ParseRawHttpResponse(
-	    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", r));
-	REQUIRE_FALSE(
-	    ParseRawHttpResponse("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999\r\n\r\n", r));
-	// Identical duplicates are harmless.
-	REQUIRE(ParseRawHttpResponse("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nab", r));
-	REQUIRE(r.body == "ab");
-}
-
-TEST_CASE("raw response completeness lets the reader stop before EOF", "[rawhttp]") {
-	// A peer that ignores `Connection: close` must not make every request wait
-	// for the socket timeout: a framed response is done when its body is.
-	REQUIRE_FALSE(RawHttpResponseComplete("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"));
-	REQUIRE_FALSE(RawHttpResponseComplete("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel"));
-	REQUIRE(RawHttpResponseComplete("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"));
-	REQUIRE_FALSE(RawHttpResponseComplete("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"));
-	REQUIRE(RawHttpResponseComplete("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"));
-	// Unframed: only EOF ends it.
-	REQUIRE_FALSE(RawHttpResponseComplete("HTTP/1.1 200 OK\r\n\r\nabc"));
-}
-
-TEST_CASE("https origin and absolute URL edge cases", "[rawhttp]") {
-	std::string host;
-	int port = 0;
-	for (const char *bad : {"https://user@h", "https://h?x", "https://h#x", "https://[::1]", "https://h/p"}) {
-		INFO(bad);
-		REQUIRE_FALSE(SplitHttpsOrigin(bad, host, port));
-	}
-	std::string origin, rest;
-	// A query with no path keeps its query.
-	REQUIRE(SplitAbsoluteUrl("https://h?a=1&b=2", origin, rest));
-	REQUIRE(origin == "https://h");
-	REQUIRE(rest == "/?a=1&b=2");
-}
-
-TEST_CASE("ranged reply acceptance", "[rawhttp]") {
-	std::string body = "hello";
-	REQUIRE(AcceptRangeReply(206, "bytes 10-14/100", body, 10, 5));
-	REQUIRE(body == "hello");
-	// 206 of the wrong length or for the wrong start is not our range.
-	body = "hell";
-	REQUIRE_FALSE(AcceptRangeReply(206, "", body, 10, 5));
-	body = "hello";
-	REQUIRE_FALSE(AcceptRangeReply(206, "bytes 0-4/100", body, 10, 5));
-	// 200 = whole file: sliced, or refused if too short.
-	body = "0123456789abcdef";
-	REQUIRE(AcceptRangeReply(200, "", body, 10, 5));
-	REQUIRE(body == "abcde");
-	body = "0123";
-	REQUIRE_FALSE(AcceptRangeReply(200, "", body, 10, 5));
-	body = "x";
-	REQUIRE_FALSE(AcceptRangeReply(404, "", body, 0, 1));
-}
-
 // ---------------------------------------------------------------------------
 // Identity: which endpoints may receive credentials, and how credential
 // material is framed before it is hashed into a cache key.
@@ -770,52 +601,6 @@ TEST_CASE("the upload allow-list accepts any tenant on the cloud's suffix", "[id
 	REQUIRE(IsAllowedUploadUrl("https://attacker-my.sharepoint.com/personal/u/_api/v2.0/drive/items/i/uploadSession",
 	                           global));
 	REQUIRE(IsAllowedUploadUrl("https://attacker-my.sharepoint.us/x", "https://graph.microsoft.us"));
-}
-
-TEST_CASE("the upload allow-list and the sender agree on the host", "[identity][upload]") {
-	// The allow-list parses the URL itself; the request is sent to the host
-	// SplitAbsoluteUrl + SplitHttpsOrigin extract. Whenever the allow-list
-	// says yes, the sender must reach exactly the host that was checked, on
-	// 443. Both end the authority at the first of '/', '?' or '#'.
-	struct Case {
-		const char *url;
-		const char *host; // expected (lowercased) host if allowed, else nullptr
-	};
-	const Case cases[] = {
-	    {"https://contoso.sharepoint.com/_api/v2.0/x/uploadSession?tempauth=t", "contoso.sharepoint.com"},
-	    {"https://contoso-my.sharepoint.com/personal/u?x=1", "contoso-my.sharepoint.com"},
-	    {"https://Contoso.SharePoint.com/x", "contoso.sharepoint.com"},
-	    {"https://contoso.sharepoint.com?tempauth=t", "contoso.sharepoint.com"},
-	    {"https://contoso.sharepoint.com#frag", "contoso.sharepoint.com"},
-	    {"https://contoso.sharepoint.com", "contoso.sharepoint.com"},
-	    {"https://contoso.sharepoint.com?x=@evil.example", "contoso.sharepoint.com"},
-	    {"https://contoso.sharepoint.com#@evil.example", "contoso.sharepoint.com"},
-	    {"https://contoso.sharepoint.com/@evil.example", "contoso.sharepoint.com"},
-	    {"https://evil.example?@contoso.sharepoint.com", nullptr},
-	    {"https://evil.example#.contoso.sharepoint.com", nullptr},
-	    {"https://evil.example/.contoso.sharepoint.com", nullptr},
-	    {"https://contoso.sharepoint.com@evil.example/x", nullptr},
-	    {"https://contoso.sharepoint.com:443/x", nullptr},
-	    {"https://contoso.sharepoint.com\\.evil.example/x", nullptr},
-	};
-	for (const auto &c : cases) {
-		INFO(c.url);
-		const bool allowed = IsAllowedUploadUrl(c.url, "https://graph.microsoft.com");
-		REQUIRE(allowed == (c.host != nullptr));
-		if (!allowed) {
-			continue;
-		}
-		std::string origin, target, host;
-		int port = 0;
-		REQUIRE(SplitAbsoluteUrl(c.url, origin, target));
-		REQUIRE(SplitHttpsOrigin(origin, host, port));
-		std::string lower = host;
-		std::transform(lower.begin(), lower.end(), lower.begin(),
-		               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-		REQUIRE(lower == c.host);
-		REQUIRE(port == 443);
-		REQUIRE(target.front() == '/');
-	}
 }
 
 TEST_CASE("the upload refusal never carries the signed query", "[identity][upload]") {
@@ -1057,15 +842,6 @@ TEST_CASE("streaming upload: a small file does not allocate a whole chunk", "[up
 	REQUIRE(buf.Pending().capacity() < 4 * 100001);
 }
 
-TEST_CASE("raw request head is the request minus its body", "[rawhttp]") {
-	// The body is sent separately (no copy of a chunk into a request string).
-	std::string head, whole;
-	REQUIRE(BuildRawHttpHead("PUT", "h", 443, "/u?a=1", {{"Content-Range", "bytes 0-2/3"}}, 3, head));
-	REQUIRE(BuildRawHttpRequest("PUT", "h", 443, "/u?a=1", {{"Content-Range", "bytes 0-2/3"}}, "xyz", whole));
-	REQUIRE(whole == head + "xyz");
-	REQUIRE_FALSE(BuildRawHttpHead("PUT", "h", 443, "/u", {{"Content-Length", "9"}}, 3, head));
-}
-
 TEST_CASE("GlobItems also returns the folders a pattern matches", "[glob]") {
 	// For sharepoint_permissions: a folder shared with everyone exposes its
 	// whole tree, so an audit must see the folders a glob matches too. Found
@@ -1084,4 +860,43 @@ TEST_CASE("GlobItems also returns the folders a pattern matches", "[glob]") {
 	REQUIRE(Sorted(GlobItems({"**", "*.parquet"}, list)) == Sorted(GlobFiles({"**", "*.parquet"}, list)));
 	// GlobFiles is unchanged: files only.
 	REQUIRE(Sorted(GlobFiles({"Finance", "*"}, list)) == std::vector<std::string> {"Finance/summary.parquet"});
+}
+
+TEST_CASE("a read that waits for another thread's fetch can be stopped", "[blockcache]") {
+	SharepointBlockCache cache;
+	std::atomic<bool> fetching {false}, go_on {false};
+	std::thread slow([&] {
+		char out[4];
+		cache.Read("f", 4, 4, 0, 4, out, [&](uint64_t, uint64_t) {
+			fetching = true;
+			// as long as it takes, but not for ever if the test fails
+			for (int i = 0; i < 300 && !go_on; i++) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			}
+			return std::string("data");
+		});
+	});
+	while (!fetching) {
+		std::this_thread::yield();
+	}
+	bool own_fetch = false;
+	char out[4];
+	const auto start = std::chrono::steady_clock::now();
+	auto stopped = [&] {
+		cache.Read(
+		    "f", 4, 4, 0, 4, out,
+		    [&](uint64_t, uint64_t) {
+			    own_fetch = true;
+			    return std::string("data");
+		    },
+		    [] { throw std::logic_error("stopped"); });
+	};
+	CHECK_THROWS_AS(stopped(), std::logic_error);
+	CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+	CHECK_FALSE(own_fetch);
+	go_on = true;
+	slow.join();
+	// the fetch itself was not harmed
+	cache.Read("f", 4, 4, 0, 4, out, [&](uint64_t, uint64_t) -> std::string { throw std::logic_error("not cached"); });
+	CHECK(std::string(out, 4) == "data");
 }

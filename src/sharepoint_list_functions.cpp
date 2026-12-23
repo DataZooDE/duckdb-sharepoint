@@ -10,6 +10,7 @@
 #include "sharepoint_copy_rewrite.hpp"
 #include "sharepoint_counters.hpp"
 #include "sharepoint_errors.hpp"
+#include "sharepoint_graph_reply.hpp"
 #include "sharepoint_delta.hpp"
 #include "sharepoint_list.hpp"
 #include "sharepoint_glob.hpp"
@@ -457,9 +458,8 @@ ListTarget ResolveList(ClientContext &context, const string &list, const string 
 	ListTarget t;
 	// Lists hang off a site, not a path: the secret in scope for the drive
 	// root is the one used.
-	auto opener = ClientData::Get(context).file_opener.get();
 	// A named site needs no drive in the secret (#95); the secret's own site does.
-	t.auth = GetAuthContext(opener, SHAREPOINT_SCHEME, site.empty());
+	t.auth = GetAuthContext(context, site.empty());
 	GraphClient client(t.auth);
 	t.site_id = ResolveSite(client, t.auth, site);
 
@@ -1269,26 +1269,29 @@ void FlushBatch(ListWriteGlobalState &g) {
 				}
 			}
 			const bool create = g.pending[index].item_id.empty() && !g.pending[index].remove;
-			const auto kind = ClassifyGraphError(status, code);
-			const bool retry = create ? IsRetryableWhenNotIdempotent(kind) : IsRetryable(kind);
+			int asked = 0;
+			auto headers = o.find("headers");
+			if (headers != o.end() && headers->second.is<picojson::object>()) {
+				asked = ParseRetryAfterSeconds(StringField(headers->second.get<picojson::object>(), "Retry-After"));
+			}
+			// As for a request of its own; a part has no login to renew.
+			const auto verdict = JudgeGraphReply(status, asked > 0, body).verdict;
+			const bool retry = status != 401 && (verdict == ReplyVerdict::REFUSED ||
+			                                     (verdict == ReplyVerdict::FAILED && !create));
 			if (!retry || attempt >= kMaxBatchAttempts) {
 				const string row = create                   ? "a new item"
 				                   : g.pending[index].remove ? "deleting item " + g.pending[index].item_id
 				                                             : "item " + g.pending[index].item_id;
 				throw IOException("sharepoint: writing %s to %s failed: HTTP %d %s: %s%s", row, g.target.what, status,
 				                  code, message,
-				                  create && !retry && status >= 500 ? " (it may or may not have been created)" : "");
+				                  create && verdict == ReplyVerdict::FAILED ? " (it may or may not have been created)" : "");
 			}
-			auto headers = o.find("headers");
-			if (headers != o.end() && headers->second.is<picojson::object>()) {
-				retry_after = std::max(retry_after, ParseRetryAfterSeconds(StringField(
-				                                        headers->second.get<picojson::object>(), "Retry-After")));
-			}
+			retry_after = std::max(retry_after, asked);
 			again.push_back(index);
 		}
 		if (!again.empty()) {
 			IncrementCounter(Counter::RETRY);
-			SleepBeforeRetry(attempt, retry_after);
+			client.Pause(attempt, retry_after);
 		}
 		todo = std::move(again);
 	}
@@ -1487,8 +1490,7 @@ unique_ptr<FunctionData> FilesBind(ClientContext &context, TableFunctionBindInpu
 		}
 		const auto arg = StringValue::Get(input.inputs[0]);
 		const string pattern = IsSharepointUri(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
-		auto opener = ClientData::Get(context).file_opener.get();
-		const auto auth = GetAuthContext(opener, pattern);
+		const auto auth = GetFileAuthContext(context, pattern);
 		GraphClient client(auth);
 		const string what = "the files of '" + pattern + "'";
 
@@ -1620,18 +1622,19 @@ unique_ptr<FunctionData> FilesBind(ClientContext &context, TableFunctionBindInpu
 						pending.erase(id);
 					} else if (code == 404) {
 						pending.erase(id); // gone since the glob listed it
-					} else if (code == 429 || code == 503 || code >= 500) {
-						retry_after = std::max(retry_after, 1);
 					} else {
 						const auto text = body != o.end() ? body->second.serialize() : string();
-						ThrowBatchPart(what, code, text);
+						if (code == 401 || JudgeGraphReply(code, false, text).verdict == ReplyVerdict::FINAL) {
+							ThrowBatchPart(what, code, text);
+						}
+						retry_after = std::max(retry_after, 1);
 					}
 				}
 				if (!pending.empty()) {
 					if (attempt >= kMaxBatchAttempts) {
 						throw IOException("sharepoint: reading %s: Graph kept throttling the metadata requests", what);
 					}
-					SleepBeforeRetry(attempt, retry_after);
+					client.Pause(attempt, retry_after);
 				}
 			}
 			for (auto &f : found) {
@@ -2106,8 +2109,7 @@ CatalogList CatalogListOf(ClientContext &context, const string &site_id, const s
 
 string CreateListForCatalog(ClientContext &context, const string &site_id, const string &name,
                             const vector<string> &column_names, const vector<LogicalType> &column_types) {
-	auto opener = ClientData::Get(context).file_opener.get();
-	const auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME);
+	const auto auth = GetAuthContext(context);
 	const string what = "a new list '" + name + "'";
 	picojson::array columns;
 	case_insensitive_set_t internal_names;
@@ -2194,8 +2196,7 @@ string CreateListForCatalog(ClientContext &context, const string &site_id, const
 }
 
 vector<CatalogList> ListCatalogLists(ClientContext &context, const string &site, string &site_id) {
-	auto opener = ClientData::Get(context).file_opener.get();
-	const auto auth = GetAuthContext(opener, SHAREPOINT_SCHEME);
+	const auto auth = GetAuthContext(context);
 	GraphClient client(auth);
 	site_id = ResolveSite(client, auth, site);
 	const string what = "the lists of site '" + (site.empty() ? string("(the secret's)") : site) + "'";

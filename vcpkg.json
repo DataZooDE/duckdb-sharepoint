@@ -2,6 +2,7 @@
     "dependencies": [
         "openssl",
         "picojson",
+        "zlib",
         {
             "$comment": [
                 "Not on Windows, matching CMakeLists.txt: SHAREPOINT_BUILD_UNIT_TESTS",

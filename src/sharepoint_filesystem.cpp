@@ -8,6 +8,8 @@
 #include "sharepoint_glob.hpp"
 #include "sharepoint_weburl.hpp"
 
+#include "datazoo/http_duckdb/query.hpp"
+
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_opener.hpp"
@@ -187,6 +189,7 @@ void SharepointFileHandle::Close() {
 		throw;
 	}
 	upload.reset();
+	unpublished.reset();
 	auto &fs = static_cast<SharepointFileSystem &>(file_system);
 	fs.InvalidateMeta(auth.identity + "|" + write_root_relative);
 	// After the invalidation, which also forgets earlier writes of this path.
@@ -291,6 +294,7 @@ unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOp
 			handle->is_write = true;
 			handle->write_root_relative = uri.RootRelativePath();
 			handle->upload = make_uniq<ChunkedUploadBuffer>(UploadChunkBytes(context));
+			handle->unpublished = make_uniq<InPlaceCopyTarget>(path);
 			return std::move(handle);
 		}
 
@@ -325,6 +329,7 @@ unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOp
 		handle->meta = std::move(meta);
 		handle->version = uri.version;
 		handle->block_size_bytes = BlockSizeBytes(context);
+		handle->auth.scope->HandOver(http::OwningQuery(opener, flags));
 		return std::move(handle);
 	});
 }
@@ -379,7 +384,8 @@ void SharepointFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_byt
 			                      (unsigned long long)chunk.size());
 		    }
 		    return chunk;
-	    });
+	    },
+	    [&auth] { auth.scope->Check(); });
 }
 
 int64_t SharepointFileSystem::Read(FileHandle &handle, void *buffer, int64_t nr_bytes) {
@@ -607,10 +613,12 @@ void SharepointFileSystem::MoveFile(const string &source, const string &target, 
 	});
 }
 
-void SharepointFileSystem::RemoveFile(const string &filename, optional_ptr<FileOpener> opener) {
+namespace {
+//! False if there is no such file. A folder is an error, or none if `file_only`.
+bool Remove(SharepointFileSystem &fs, const string &filename, optional_ptr<FileOpener> opener, bool file_only) {
 	DATAZOO_GUARDED_BLOCK(SHAREPOINT_BANNER, {
 		auto context = RequireOpener(opener, "remove");
-		auto target = ResolveSharepointPath(context, filename);
+		auto target = ResolvePathToRemove(context, filename);
 		auto uri = ParseForChange(target.path);
 		if (IsDriveRoot(uri)) {
 			throw IOException("sharepoint: refusing to remove '%s': it is the drive root", filename);
@@ -624,18 +632,27 @@ void SharepointFileSystem::RemoveFile(const string &filename, optional_ptr<FileO
 		auto meta = uri.kind == SharepointUriKind::FILE_ID ? client.StatById(uri.item_id)
 		                                                   : client.StatByPath(uri.RootRelativePath());
 		if (!meta.found) {
-			return; // already gone
+			return false; // already gone
 		}
 		if (meta.is_folder) {
+			if (file_only) {
+				return false;
+			}
 			throw IOException("sharepoint: '%s' is a directory, not a file", filename);
 		}
 		client.DeleteItem(meta.id, PermanentDelete(context));
 		if (uri.kind == SharepointUriKind::PATH) {
-			InvalidateMeta(auth.identity + "|" + uri.RootRelativePath());
+			fs.InvalidateMeta(auth.identity + "|" + uri.RootRelativePath());
 		} else {
-			InvalidateMetaById(meta.id);
+			fs.InvalidateMetaById(meta.id);
 		}
+		return true;
 	});
+}
+} // namespace
+
+void SharepointFileSystem::RemoveFile(const string &filename, optional_ptr<FileOpener> opener) {
+	Remove(*this, filename, opener, false);
 }
 
 namespace {
@@ -674,11 +691,17 @@ bool SharepointFileSystem::TryRemoveFile(const string &filename, optional_ptr<Fi
 	// user's workbook: it was never "created". Without this guard the DELETE
 	// went out and only SharePoint's lock on the still-open workbook session
 	// (423 resourceLocked) kept the workbook -- by accident, and not once that
-	// session has expired. See CLAUDE.md, 2026-11-13.
+	// session has expired. See CLAUDE.md, 2026-11-13. The same for a file that
+	// the COPY was to replace and has not.
 	if (IsInPlaceCopyTarget(filename)) {
 		return false;
 	}
-	return FileSystem::TryRemoveFile(filename, opener);
+	if (!HasAnySharepointSecret(opener) || (!IsSharepointWebUrl(filename) && !ParseSharepointUri(filename).ok)) {
+		return false; // as FileExists
+	}
+	// In one step: DuckDB cleans up with this after Ctrl-C too, when FileExists
+	// would only say that the query is to stop.
+	return Remove(*this, filename, opener, true);
 }
 
 vector<OpenFileInfo> SharepointFileSystem::Glob(const string &path, FileOpener *opener) {

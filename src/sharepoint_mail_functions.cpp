@@ -167,8 +167,7 @@ unique_ptr<FunctionData> MailBind(ClientContext &context, TableFunctionBindInput
 		}
 		q.body = data->body;
 		data->what = "the mail of " + (user.empty() ? string("the signed-in user") : user);
-		auto opener = ClientData::Get(context).file_opener.get();
-		data->auth = GetAuthContext(opener, SHAREPOINT_SCHEME, false);
+		data->auth = GetAuthContext(context, false);
 		if (!folder.empty() && !WellKnownMailFolder(folder, q.folder)) {
 			// A display name: one of the mailbox's top-level folders.
 			GraphClient client(data->auth);

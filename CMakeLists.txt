@@ -32,12 +32,6 @@ if(NOT PICOJSON_INCLUDE_DIR)
 endif()
 include_directories(${PICOJSON_INCLUDE_DIR})
 
-# DuckDB ships cpp-httplib (namespace duckdb_httplib_openssl) under its
-# third_party tree. Use it directly rather than adding a separate vcpkg dep,
-# matching the sibling ../duckdb-gdrive. Pure-logic targets (the Catch2 binary)
-# deliberately do NOT get this include path.
-include_directories(./duckdb/third_party/httplib)
-
 # Anonymous usage telemetry and the feedback banner, shared with the sibling
 # DataZoo extensions (gdrive, erpl, anofox-*). Native only: telemetry uses
 # duckdb_httplib_openssl::SSLClient, which is not portable to wasm. Opt-out:
@@ -55,24 +49,21 @@ if(NOT EMSCRIPTEN)
     add_subdirectory(posthog-telemetry)
 endif()
 
-# ---------------------------------------------------------------------------
-# datazoo-oauth2 -- the shared, provider-agnostic OAuth2 stack the sibling
-# duckdb-gdrive uses (PKCE, the loopback redirect server, browser launch).
-# PROVIDER authorization_code builds on it; see docs/hld.md section 5.
-#
-# Pinned by commit, not tracked by branch: each consumer upgrades on its own
-# schedule. Native only, like posthog-telemetry: the loopback server and the
-# browser launcher have no meaning under emscripten.
-# ---------------------------------------------------------------------------
 # duckdb-compat: one source tree for DuckDB 1.5 and 2.0. Header-only
 # API-shape shims (DataZooDE/duckdb-compat); no `#if` on DuckDB versions at
-# call sites. Before datazoo-oauth2, which takes its include path.
+# call sites. Before datazoo-http, which takes its include path.
 add_subdirectory(duckdb-compat)
 include_directories(duckdb-compat/include)
 
-if(NOT EMSCRIPTEN)
-    add_subdirectory(datazoo-oauth2)
-endif()
+# ---------------------------------------------------------------------------
+# datazoo-http -- everything this extension sends goes through it: requests,
+# retries, connections, tokens and the browser sign-in (docs/hld.md, 6).
+# Pinned by commit: each consumer upgrades on its own schedule. Native only,
+# so there is no WebAssembly build of this extension.
+# ---------------------------------------------------------------------------
+set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+set(DATAZOO_OAUTH2_OLD_CLIENT OFF CACHE BOOL "" FORCE)
+add_subdirectory(datazoo-http)
 
 # ---------------------------------------------------------------------------
 # Pure-logic sources: no `#include "duckdb.hpp"`, no I/O. Compiled into BOTH
@@ -86,7 +77,8 @@ file(GLOB PURE_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_glob.cpp
     src/sharepoint_upload.cpp
     src/sharepoint_blockcache.cpp
-    src/sharepoint_rawhttp.cpp
+    src/sharepoint_request.cpp
+    src/sharepoint_graph_reply.cpp
     src/sharepoint_identity.cpp
     src/sharepoint_counters.cpp
     src/sharepoint_token_policy.cpp
@@ -116,7 +108,9 @@ file(GLOB DUCKDB_SOURCES CONFIGURE_DEPENDS
     src/sharepoint_auth.cpp
     src/sharepoint_delegated_flow.cpp
     src/sharepoint_client.cpp
-    src/sharepoint_preauth.cpp
+    src/sharepoint_wire.cpp
+    src/sharepoint_http.cpp
+    src/sharepoint_login.cpp
     src/sharepoint_stats.cpp
     src/sharepoint_filesystem.cpp
     src/sharepoint_vfs_functions.cpp
@@ -146,9 +140,12 @@ target_compile_features(${LOADABLE_EXTENSION_NAME} PRIVATE cxx_std_17)
 target_link_libraries(${EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto)
 target_link_libraries(${LOADABLE_EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto)
 if(NOT EMSCRIPTEN)
-  target_link_libraries(${EXTENSION_NAME} posthog_telemetry datazoo_oauth2)
-  target_link_libraries(${LOADABLE_EXTENSION_NAME} posthog_telemetry datazoo_oauth2)
+  target_link_libraries(${EXTENSION_NAME} posthog_telemetry)
+  target_link_libraries(${LOADABLE_EXTENSION_NAME} posthog_telemetry)
 endif()
+foreach(t ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
+  target_link_libraries(${t} datazoo_http_duckdb datazoo_http_transport datazoo_oauth2)
+endforeach()
 
 # DuckDB 2.0's bundled httplib reads the macOS keychain whenever it is built
 # with OpenSSL (CPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN is automatic there),
@@ -187,8 +184,9 @@ if(Catch2_FOUND AND NOT EMSCRIPTEN AND SHAREPOINT_BUILD_UNIT_TESTS)
     add_executable(sharepoint_unit_tests
       ${PURE_SOURCES}
       ${SHAREPOINT_UNIT_TEST_SOURCES}
+      datazoo-http/src/http/request.cpp # its URL parser, held against our allow-list
     )
-    target_include_directories(sharepoint_unit_tests PRIVATE src/include)
+    target_include_directories(sharepoint_unit_tests PRIVATE src/include datazoo-http/src/include)
     target_compile_features(sharepoint_unit_tests PRIVATE cxx_std_17)
     target_link_libraries(sharepoint_unit_tests PRIVATE
       Catch2::Catch2WithMain

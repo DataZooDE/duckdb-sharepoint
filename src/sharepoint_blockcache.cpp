@@ -1,6 +1,7 @@
 #include "sharepoint_blockcache.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <stdexcept>
 
@@ -26,6 +27,32 @@ std::vector<BlockCopy> PlanBlockCopies(uint64_t offset, uint64_t len, uint64_t b
 		pos += take;
 	}
 	return plan;
+}
+
+bool SharepointBlockCache::Block::Claim(const std::function<void()> &check) {
+	std::unique_lock<std::mutex> guard(lock);
+	while (state == State::LOADING) {
+		if (!check) {
+			changed.wait(guard);
+		} else if (changed.wait_for(guard, std::chrono::milliseconds(10)) == std::cv_status::timeout) {
+			guard.unlock();
+			check();
+			guard.lock();
+		}
+	}
+	if (state == State::LOADED) {
+		return false;
+	}
+	state = State::LOADING;
+	return true;
+}
+
+void SharepointBlockCache::Block::Release(bool loaded) {
+	{
+		std::lock_guard<std::mutex> guard(lock);
+		state = loaded ? State::LOADED : State::EMPTY;
+	}
+	changed.notify_all();
 }
 
 std::shared_ptr<SharepointBlockCache::Block> SharepointBlockCache::AcquireBlock(const std::string &key) {
@@ -55,8 +82,8 @@ void SharepointBlockCache::AccountAndEvict(const std::string &just_loaded_key, c
 		return;
 	}
 	// Counting and becoming evictable happen together, under mtx: eviction only
-	// ever subtracts bytes that were added. (Deciding eviction on `loaded`,
-	// which is written under the block's load_mtx, let another thread evict a
+	// ever subtracts bytes that were added. (Deciding eviction on whether it
+	// is loaded, which another lock guards, let another thread evict a
 	// block and subtract its bytes before they were added -- the unsigned
 	// counter then wrapped. It was also a data race; TSan flagged it.)
 	blk->accounted = true;
@@ -91,7 +118,8 @@ void SharepointBlockCache::Forget(const std::string &key, const std::shared_ptr<
 }
 
 void SharepointBlockCache::Read(const std::string &key_prefix, uint64_t block_size, uint64_t file_size,
-                                uint64_t offset, uint64_t len, char *out, const Fetch &fetch) {
+                                uint64_t offset, uint64_t len, char *out, const Fetch &fetch,
+                                const std::function<void()> &check) {
 	if (len == 0) {
 		return;
 	}
@@ -100,27 +128,22 @@ void SharepointBlockCache::Read(const std::string &key_prefix, uint64_t block_si
 		// at a different size, and two sessions may use different sizes.
 		const std::string key = key_prefix + "#" + std::to_string(block_size) + "@" + std::to_string(bc.block_index);
 		auto blk = AcquireBlock(key);
-		{
-			// Single-flight: only the first arrival fetches; the rest wait here
-			// and then find loaded == true.
-			std::lock_guard<std::mutex> lg(blk->load_mtx);
-			if (!blk->loaded) {
-				try {
-					blk->data = fetch(bc.block_offset, bc.block_length);
-				} catch (...) {
-					// Leave nothing behind: a waiter on this block retries the fetch
-					// itself, and the next reader starts clean.
-					Forget(key, blk);
-					throw;
-				}
+		if (blk->Claim(check)) {
+			try {
+				blk->data = fetch(bc.block_offset, bc.block_length);
 				if (blk->data.size() != bc.block_length) {
-					Forget(key, blk);
 					throw std::runtime_error("sharepoint: block fetch returned " + std::to_string(blk->data.size()) +
 					                         " bytes, expected " + std::to_string(bc.block_length));
 				}
-				blk->loaded = true;
-				AccountAndEvict(key, blk);
+			} catch (...) {
+				// Leave nothing behind: a waiter on this block retries the fetch
+				// itself, and the next reader starts clean.
+				Forget(key, blk);
+				blk->Release(false);
+				throw;
 			}
+			AccountAndEvict(key, blk);
+			blk->Release(true);
 		}
 		std::copy(blk->data.begin() + static_cast<std::ptrdiff_t>(bc.src_in_block),
 		          blk->data.begin() + static_cast<std::ptrdiff_t>(bc.src_in_block + bc.length),

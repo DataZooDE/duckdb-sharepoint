@@ -179,7 +179,7 @@ jobs:
             apk add --no-cache g++ >/dev/null
             fail=0
             for f in src/sharepoint_uri.cpp src/sharepoint_errors.cpp src/sharepoint_glob.cpp \
-                     src/sharepoint_upload.cpp src/sharepoint_blockcache.cpp src/sharepoint_rawhttp.cpp src/sharepoint_identity.cpp src/sharepoint_counters.cpp src/sharepoint_token_policy.cpp \
+                     src/sharepoint_upload.cpp src/sharepoint_blockcache.cpp src/sharepoint_request.cpp src/sharepoint_identity.cpp src/sharepoint_counters.cpp src/sharepoint_token_policy.cpp \
                      src/sharepoint_version.cpp; do
               if g++ -std=c++17 -fsyntax-only -Isrc/include "$f"; then
                 echo "  ok   $f"
@@ -237,6 +237,12 @@ jobs:
           duckdb -noheader -list -c "SELECT version();"
       - name: Shipped artifact loads in a stock duckdb
         run: make smoke_loadable
+      # sudo: the test makes its own network namespace, which Ubuntu runners
+      # deny to unprivileged users.
+      - name: A broken TLS connection does not end DuckDB
+        run: |
+          sudo python3 scripts/test_broken_tls.py \
+            "$PWD/build/release/extension/sharepoint/sharepoint.duckdb_extension" /usr/local/bin/duckdb
 
   # ---------------------------------------------------------------------------
   # The real thing. Needs secrets, so it cannot run on fork PRs.

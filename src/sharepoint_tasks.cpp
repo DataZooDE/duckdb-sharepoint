@@ -107,8 +107,7 @@ struct RowsBindData : public TableFunctionData {
 };
 
 GraphClient Client(ClientContext &context, AuthContext &auth) {
-	auto opener = ClientData::Get(context).file_opener.get();
-	auth = GetAuthContext(opener, SHAREPOINT_SCHEME);
+	auth = GetAuthContext(context);
 	return GraphClient(auth);
 }
 

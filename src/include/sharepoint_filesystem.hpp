@@ -31,6 +31,8 @@ namespace sharepoint {
 //     over.
 // ---------------------------------------------------------------------------
 
+class InPlaceCopyTarget;
+
 class SharepointFileHandle : public FileHandle {
 public:
 	SharepointFileHandle(FileSystem &fs, string path, FileOpenFlags flags, AuthContext auth);
@@ -72,6 +74,8 @@ public:
 	bool write_failed = false;
 	unique_ptr<ChunkedUploadBuffer> upload;
 	GraphUploadSession session;
+	//! Until the write is published: what is at its path is not ours to remove.
+	unique_ptr<InPlaceCopyTarget> unpublished;
 };
 
 class SharepointFileSystem : public FileSystem {
@@ -133,8 +137,8 @@ public:
 	void MoveFile(const string &source, const string &target,
 	              optional_ptr<FileOpener> opener = nullptr) override;
 	void RemoveFile(const string &filename, optional_ptr<FileOpener> opener = nullptr) override;
-	//! DuckDB's cleanup primitive. Leaves alone a target an in-place COPY
-	//! writer is changing (InPlaceCopyTarget); otherwise the base behaviour.
+	//! DuckDB's cleanup primitive. Leaves alone what a failed COPY has not
+	//! published (InPlaceCopyTarget).
 	bool TryRemoveFile(const string &filename, optional_ptr<FileOpener> opener = nullptr) override;
 	vector<OpenFileInfo> Glob(const string &path, FileOpener *opener = nullptr) override;
 
@@ -196,6 +200,9 @@ private:
 // outlives the cleanup: DuckDB destroys the writer's state (a member) only
 // after the destructor body that calls TryRemoveFile has run. remove_file()
 // and RemoveFile are not affected.
+//
+// The same holds for a file handle that has published nothing yet: with
+// USE_TMP_FILE false, the file at its path is the user's old one.
 // ---------------------------------------------------------------------------
 
 class InPlaceCopyTarget {

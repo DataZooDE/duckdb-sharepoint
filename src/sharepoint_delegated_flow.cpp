@@ -5,27 +5,21 @@
 #include "sharepoint_delegated_flow.hpp"
 #include "sharepoint_counters.hpp"
 #include "sharepoint_delegated.hpp"
-#include "sharepoint_preauth.hpp"
+#include "sharepoint_errors.hpp"
 
+#include "datazoo/oauth2/loopback.hpp"
+#include "datazoo/oauth2/oauth2_browser.hpp"
+
+#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/catalog/catalog_transaction.hpp"
 
-#ifndef EMSCRIPTEN
-// datazoo-oauth2 -- the shared OAuth2 stack the sibling gdrive uses: PKCE,
-// the loopback redirect server and the browser launcher.
-#include "datazoo/oauth2/oauth2_browser.hpp"
-#include "datazoo/oauth2/oauth2_server.hpp"
-#include "datazoo/oauth2/oauth2_types.hpp"
-#include "datazoo/oauth2/oauth2_url_pure.hpp"
-#endif
-
+#include <algorithm>
 #include <chrono>
-#include <map>
 #include <cstdint>
-#include <cstdlib>
+#include <map>
 #include <thread>
 #include "duckdb_compat.hpp"
 
@@ -34,46 +28,59 @@ namespace sharepoint {
 
 namespace {
 
-//! Token-endpoint replies are small JSON documents; anything bigger is wrong.
-constexpr std::size_t kMaxTokenReplyBytes = 1 << 20;
-constexpr int kTokenRequestTimeoutSeconds = 60;
+constexpr std::chrono::minutes kBrowserTime {5};
 
-//! POST a form to an Entra ID endpoint over the raw TLS transport. Returns the
-//! status and body for ANY HTTP status; transport failures throw IOException.
-RawHttpResponse PostForm(const string &url, const FormParams &params) {
-	IncrementCounter(Counter::TOKEN_REQUEST);
-	const RawHeaders headers = {{"Content-Type", "application/x-www-form-urlencoded"},
-	                            {"Accept", "application/json"}};
-	return PreauthenticatedRequest("POST", url, headers, FormUrlEncode(params), kTokenRequestTimeoutSeconds,
-	                               kMaxTokenReplyBytes);
+//! `status` 0: no answer.
+[[noreturn]] void ThrowRefused(const DelegatedFlowConfig &cfg, int status, const oauth2::OAuthError &error) {
+	TokenReply reply;
+	reply.kind = ClassifyTokenError(status, error.code, error.number);
+	reply.error = error.code;
+	reply.aadsts = error.number;
+	throw IOException(DelegatedErrorMessage(reply, cfg.secret_name, cfg.provider, cfg.scope));
 }
 
-DelegatedTokens ToTokens(const TokenReply &reply) {
-	DelegatedTokens t;
-	t.access_token = reply.access_token;
-	t.refresh_token = reply.refresh_token;
-	t.expires_in = reply.expires_in > 0 ? reply.expires_in : 3600;
-	return t;
+[[noreturn]] void ThrowStopped(const RequestScope &scope) {
+	scope.Check(); // DuckDB's own error, with the reason
+	throw InterruptException();
 }
 
-string GetEnvOrEmpty(const char *name) {
-	const char *v = std::getenv(name);
-	return v ? string(v) : string();
+//! No sign-in to clean up after a query that the user has stopped.
+void RequireUser(const RequestScope &scope) {
+	if (scope.Outlives()) {
+		throw InterruptException();
+	}
 }
 
 } // namespace
 
-DelegatedTokens RunDeviceCodeFlow(const DelegatedFlowConfig &cfg, const std::function<bool()> &interrupted) {
-	const auto res =
-	    PostForm(EntraUrl(cfg.login_endpoint, cfg.tenant, "devicecode"), DeviceCodeRequest(cfg.client_id, cfg.scope));
-	if (res.status != 200) {
-		throw IOException(DelegatedErrorMessage(ParseTokenReply(res.status, res.body), cfg.secret_name, cfg.provider, cfg.scope));
+oauth2::TokenAnswer RunDeviceCodeFlow(const shared_ptr<RequestScope> &scope, const DelegatedFlowConfig &cfg) {
+	RequireUser(*scope);
+	auto provider = EntraProvider(cfg.login_endpoint, cfg.tenant);
+	provider.scope_in_every_request = false; // the device code has it
+	http::Request ask;
+	ask.method = "POST";
+	ask.repeat = http::Repeat::SAFE; // a second code; the first is never used
+	ask.headers = {{"Accept", "application/json"}};
+	ask.content_type = "application/x-www-form-urlencoded";
+	ask.body = FormUrlEncode(DeviceCodeRequest(cfg.client_id, cfg.scope));
+	ask.max_body_bytes = 1 << 20;
+	IncrementCounter(Counter::TOKEN_REQUEST);
+	const auto res = SendSigned(*scope, EntraUrl(cfg.login_endpoint, cfg.tenant, "devicecode"), std::move(ask),
+	                            kMaxGraphAttempts);
+	if (!res.Answered()) {
+		throw IOException("sharepoint secret '%s' (PROVIDER %s): the request for a device code failed at the "
+		                  "transport layer: %s",
+		                  cfg.secret_name, cfg.provider, res.error);
+	}
+	if (res.response.status != 200) {
+		ThrowRefused(cfg, res.response.status, oauth2::ParseErrorAnswer(res.response.body, {}, provider.error_codes));
 	}
 	DeviceCodeGrant grant;
 	string parse_error;
-	if (!ParseDeviceCodeResponse(res.body, grant, parse_error)) {
+	if (!ParseDeviceCodeResponse(res.response.body, grant, parse_error)) {
 		throw IOException("sharepoint secret '%s' (PROVIDER %s): %s", cfg.secret_name, cfg.provider, parse_error);
 	}
+	LiveSecrets().Add(grant.device_code);
 
 	// The ONLY output: where to go and what to type. Never the device code.
 	Printer::Print(OutputStream::STREAM_STDERR, DeviceCodePrompt(grant));
@@ -83,17 +90,16 @@ DelegatedTokens RunDeviceCodeFlow(const DelegatedFlowConfig &cfg, const std::fun
 	const int64_t budget = std::min<int64_t>(grant.expires_in, std::max<int64_t>(cfg.timeout_seconds, 1));
 	const auto deadline = Clock::now() + std::chrono::seconds(budget);
 	int64_t interval = InitialPollIntervalSeconds(grant.interval);
-	const string token_url = EntraUrl(cfg.login_endpoint, cfg.tenant, "token");
+	TokenRoute route(scope, cfg.login_endpoint, cfg.client_id, 1); // the next poll is the repeat
+	route.access.timeout = std::chrono::seconds(60);
+	oauth2::Client client;
+	client.id = cfg.client_id;
 
 	while (true) {
-		// Wait one interval in short slices so an interrupt (Ctrl-C) is honoured
-		// promptly, and never past the deadline.
 		const auto wake = std::min(deadline, Clock::now() + std::chrono::seconds(interval));
 		while (Clock::now() < wake) {
-			if (interrupted && interrupted()) {
-				throw InterruptException();
-			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			scope->Check(); // Ctrl-C
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		}
 		if (Clock::now() >= deadline) {
 			throw IOException("sharepoint secret '%s' (PROVIDER %s): the device-code sign-in was not completed "
@@ -101,95 +107,96 @@ DelegatedTokens RunDeviceCodeFlow(const DelegatedFlowConfig &cfg, const std::fun
 			                  "sharepoint_device_code_timeout_seconds).",
 			                  cfg.secret_name, cfg.provider, (long long)budget);
 		}
-		const auto poll = PostForm(token_url, DeviceCodeTokenRequest(cfg.client_id, grant.device_code));
-		const TokenReply reply = ParseTokenReply(poll.status, poll.body);
-		switch (reply.kind) {
-		case TokenReplyKind::SUCCESS:
-			return ToTokens(reply);
-		case TokenReplyKind::AUTHORIZATION_PENDING:
-		case TokenReplyKind::SLOW_DOWN:
-		case TokenReplyKind::TRANSIENT:
-			interval = NextPollIntervalSeconds(interval, reply.kind);
-			continue;
-		default:
-			throw IOException(DelegatedErrorMessage(reply, cfg.secret_name, cfg.provider, cfg.scope));
+		IncrementCounter(Counter::TOKEN_REQUEST);
+		try {
+			return oauth2::RequestToken(
+			    route.access, provider, client,
+			    {{"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}, {"device_code", grant.device_code}},
+			    http::Repeat::SAFE, scope->Canceller());
+		} catch (oauth2::LoginError &e) {
+			if (e.problem == oauth2::LoginProblem::CANCELLED) {
+				ThrowStopped(*scope);
+			}
+			const auto kind = ClassifyTokenError(e.status, e.error.code, e.error.number);
+			if (kind != TokenReplyKind::AUTHORIZATION_PENDING && kind != TokenReplyKind::SLOW_DOWN &&
+			    kind != TokenReplyKind::TRANSIENT) {
+				ThrowRefused(cfg, e.status, e.error);
+			}
+			interval = NextPollIntervalSeconds(interval, kind);
 		}
 	}
 }
 
-DelegatedTokens RunAuthorizationCodeFlow(const DelegatedFlowConfig &cfg) {
-#ifdef EMSCRIPTEN
-	throw NotImplementedException("sharepoint: PROVIDER authorization_code is not available in this build");
-#else
+oauth2::TokenAnswer RunAuthorizationCodeFlow(const shared_ptr<RequestScope> &scope, const DelegatedFlowConfig &cfg) {
+	RequireUser(*scope);
 	// Fail fast: on a headless host the browser launcher would do nothing and
 	// the loopback server would time out, which reads as "you were too slow".
 	bool posix_non_apple = false;
 #if !defined(_WIN32) && !defined(__APPLE__)
 	posix_non_apple = true;
 #endif
-	if (!CanLaunchBrowser(posix_non_apple, GetEnvOrEmpty("DISPLAY"), GetEnvOrEmpty("WAYLAND_DISPLAY"))) {
+	if (!CanLaunchBrowser(posix_non_apple, EnvOr("DISPLAY"), EnvOr("WAYLAND_DISPLAY"))) {
 		throw IOException("sharepoint secret '%s' (PROVIDER authorization_code): no browser is available on this "
 		                  "machine (neither DISPLAY nor WAYLAND_DISPLAY is set). Use PROVIDER device_code instead: "
 		                  "it prints a URL and a code to enter on any other device.",
 		                  cfg.secret_name);
 	}
-
-	// PKCE S256 (RFC 7636) and a CSRF state, from datazoo-oauth2.
-	const std::string verifier = erpl_web::OAuth2Utils::GenerateCodeVerifier();
-	const std::string challenge = erpl_web::OAuth2Utils::GenerateCodeChallengeS256(verifier);
-	const std::string state = erpl_web::OAuth2Utils::GenerateState();
-
-	erpl_web::OAuth2Config config;
-	config.custom_client = true; // a public client: never the SAP pre-delivered shape
-	config.client_id = cfg.client_id;
-	config.scope = cfg.scope;
-	// Entra matches any port on an http://localhost redirect registered under
-	// "Mobile and desktop applications".
-	config.redirect_uri = "http://localhost:" + std::to_string(cfg.redirect_port);
-	config.custom_auth_url = EntraUrl(cfg.login_endpoint, cfg.tenant, "authorize");
-	config.custom_token_url = EntraUrl(cfg.login_endpoint, cfg.tenant, "token");
-	const std::string auth_url = erpl_web::BuildAuthorizationUrlPure(config, challenge, state);
+	const auto provider = EntraProvider(cfg.login_endpoint, cfg.tenant);
+	oauth2::Client client; // public: no secret
+	client.id = cfg.client_id;
+	client.scope = cfg.scope;
 
 	// Listen BEFORE the browser opens: an existing browser session can redirect
-	// back within milliseconds, and a redirect to a closed port is lost.
-	erpl_web::OAuth2Server server(cfg.redirect_port);
+	// back within milliseconds, and a redirect to a closed port is lost. Entra
+	// matches any port on an http://localhost redirect registered under "Mobile
+	// and desktop applications".
+	std::unique_ptr<oauth2::LoopbackListener> listener;
 	try {
-		server.Start(state, cfg.redirect_port);
+		listener.reset(new oauth2::LoopbackListener("http://localhost:" + std::to_string(cfg.redirect_port)));
 	} catch (const std::exception &e) {
 		throw IOException("sharepoint secret '%s' (PROVIDER authorization_code): %s. Set REDIRECT_PORT to a free "
 		                  "port.",
 		                  cfg.secret_name, e.what());
 	}
-
+	const auto pending = oauth2::StartLogin(provider, client, listener->RedirectUri());
 	Printer::Print(OutputStream::STREAM_STDERR,
-	               "sharepoint: opening a browser to sign in. If it does not open, visit: " + auth_url);
+	               "sharepoint: opening a browser to sign in. If it does not open, visit: " + pending.url);
 	Printer::Flush(OutputStream::STREAM_STDERR);
 	try {
-		erpl_web::OAuth2Browser::OpenUrl(auth_url);
+		erpl_web::OAuth2Browser::OpenUrl(pending.url);
 	} catch (const std::exception &) {
 		// The URL is printed above; the user can open it by hand.
 	}
 
-	std::string code;
+	auto canceller = scope->Canceller();
+	canceller.deadline = std::chrono::steady_clock::now() + kBrowserTime;
+	string code;
 	try {
-		code = server.WaitForCode();
-	} catch (const std::exception &e) {
+		code = listener->Wait(pending, provider.name, canceller);
+	} catch (const oauth2::LoginError &e) {
+		if (e.problem == oauth2::LoginProblem::CANCELLED) {
+			ThrowStopped(*scope);
+		}
 		throw IOException("sharepoint secret '%s' (PROVIDER authorization_code): the browser sign-in did not "
 		                  "complete: %s. It needs a browser on this machine; on a headless host use PROVIDER "
 		                  "device_code.",
 		                  cfg.secret_name, e.what());
 	}
-	server.Stop();
 
-	const auto res = PostForm(config.custom_token_url,
-	                          AuthorizationCodeTokenRequest(cfg.client_id, code, config.redirect_uri, verifier,
-	                                                        cfg.scope));
-	const TokenReply reply = ParseTokenReply(res.status, res.body);
-	if (reply.kind != TokenReplyKind::SUCCESS) {
-		throw IOException(DelegatedErrorMessage(reply, cfg.secret_name, cfg.provider, cfg.scope));
+	IncrementCounter(Counter::TOKEN_REQUEST);
+	TokenRoute route(scope, cfg.login_endpoint, cfg.client_id, kMaxGraphAttempts);
+	route.access.timeout = std::chrono::seconds(60);
+	try {
+		return oauth2::ExchangeCode(route.access, provider, client, pending, code, scope->Canceller());
+	} catch (oauth2::LoginError &e) {
+		if (e.problem == oauth2::LoginProblem::CANCELLED) {
+			ThrowStopped(*scope);
+		}
+		if (e.status == 0) {
+			throw IOException("sharepoint secret '%s' (PROVIDER authorization_code): %s", cfg.secret_name, e.what());
+		}
+		ThrowRefused(cfg, e.status, e.error);
 	}
-	return ToTokens(reply);
-#endif
 }
 
 namespace {
