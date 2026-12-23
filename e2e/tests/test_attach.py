@@ -52,6 +52,11 @@ def test_insert_update_delete(graph, fixture_lists, sql, secret_sql):
             DROP TABLE site."{name}";
         """, expect_error=True)
         assert "not supported on an attached SharePoint site" in out
+        # DuckDB's own CREATE INDEX would write into the scan's bind data.
+        for statement, named in ((f'CREATE INDEX i ON site."{name}" (Title);', "CREATE INDEX"),
+                                 (f'ALTER TABLE site."{name}" ADD PRIMARY KEY (Title);', "ADD PRIMARY KEY")):
+            out = sql(f"{secret_sql} {ATTACH} {statement}", expect_error=True)
+            assert named in out and "not supported on an attached SharePoint site" in out, out
     finally:
         graph._req("DELETE", f"{GRAPH}/sites/{site}/lists/{created}")
 
@@ -126,3 +131,7 @@ def test_workbook_tables(graph, scratch, sql, secret_sql):
     out = sql(f"{secret_sql} {attach} DELETE FROM site.\"{wb}\".Sales WHERE Units = 5;", expect_error=True)
     # Refused -- by DuckDB's binder (no base table behind the scan), before ours.
     assert "Can only delete from base table" in out or "not supported on an attached SharePoint site" in out, out
+    out = sql(f"{secret_sql} {attach} CREATE INDEX i ON site.\"{wb}\".Sales (Units);", expect_error=True)
+    assert "can only create an index on a base table" in out, out  # DuckDB's binder again
+    out = sql(f"{secret_sql} {attach} ALTER TABLE site.\"{wb}\".Sales ADD PRIMARY KEY (Units);", expect_error=True)
+    assert "not supported on an attached SharePoint site" in out, out

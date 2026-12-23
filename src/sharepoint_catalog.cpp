@@ -35,7 +35,9 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/storage/database_size.hpp"
@@ -808,6 +810,16 @@ public:
 		                                              std::move(op.expressions), 0, op.estimated_cardinality);
 		update.children.push_back(plan);
 		return update;
+	}
+	//! DuckDB's own takes the bind data of any scan for that of its tables and
+	//! writes into it.
+	unique_ptr<LogicalOperator> BindCreateIndex(Binder &, CreateStatement &, TableCatalogEntry &,
+	                                            unique_ptr<LogicalOperator>) override {
+		ReadOnly("CREATE INDEX");
+	}
+	unique_ptr<LogicalOperator> BindAlterAddIndex(Binder &, TableCatalogEntry &, unique_ptr<LogicalOperator>,
+	                                              unique_ptr<CreateIndexInfo>, unique_ptr<AlterTableInfo>) override {
+		ReadOnly("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE");
 	}
 	DatabaseSize GetDatabaseSize(ClientContext &) override {
 		return DatabaseSize();
