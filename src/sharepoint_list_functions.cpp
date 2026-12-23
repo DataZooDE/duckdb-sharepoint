@@ -10,6 +10,7 @@
 #include "sharepoint_copy_rewrite.hpp"
 #include "sharepoint_counters.hpp"
 #include "sharepoint_errors.hpp"
+#include "sharepoint_graph_reply.hpp"
 #include "sharepoint_delta.hpp"
 #include "sharepoint_list.hpp"
 #include "sharepoint_glob.hpp"
@@ -1268,21 +1269,24 @@ void FlushBatch(ListWriteGlobalState &g) {
 				}
 			}
 			const bool create = g.pending[index].item_id.empty() && !g.pending[index].remove;
-			const auto kind = ClassifyGraphError(status, code);
-			const bool retry = create ? IsRetryableWhenNotIdempotent(kind) : IsRetryable(kind);
+			int asked = 0;
+			auto headers = o.find("headers");
+			if (headers != o.end() && headers->second.is<picojson::object>()) {
+				asked = ParseRetryAfterSeconds(StringField(headers->second.get<picojson::object>(), "Retry-After"));
+			}
+			// As for a request of its own; a part has no login to renew.
+			const auto verdict = JudgeGraphReply(status, asked > 0, body).verdict;
+			const bool retry = status != 401 && (verdict == ReplyVerdict::REFUSED ||
+			                                     (verdict == ReplyVerdict::FAILED && !create));
 			if (!retry || attempt >= kMaxBatchAttempts) {
 				const string row = create                   ? "a new item"
 				                   : g.pending[index].remove ? "deleting item " + g.pending[index].item_id
 				                                             : "item " + g.pending[index].item_id;
 				throw IOException("sharepoint: writing %s to %s failed: HTTP %d %s: %s%s", row, g.target.what, status,
 				                  code, message,
-				                  create && !retry && status >= 500 ? " (it may or may not have been created)" : "");
+				                  create && verdict == ReplyVerdict::FAILED ? " (it may or may not have been created)" : "");
 			}
-			auto headers = o.find("headers");
-			if (headers != o.end() && headers->second.is<picojson::object>()) {
-				retry_after = std::max(retry_after, ParseRetryAfterSeconds(StringField(
-				                                        headers->second.get<picojson::object>(), "Retry-After")));
-			}
+			retry_after = std::max(retry_after, asked);
 			again.push_back(index);
 		}
 		if (!again.empty()) {
@@ -1618,11 +1622,12 @@ unique_ptr<FunctionData> FilesBind(ClientContext &context, TableFunctionBindInpu
 						pending.erase(id);
 					} else if (code == 404) {
 						pending.erase(id); // gone since the glob listed it
-					} else if (code == 429 || code == 503 || code >= 500) {
-						retry_after = std::max(retry_after, 1);
 					} else {
 						const auto text = body != o.end() ? body->second.serialize() : string();
-						ThrowBatchPart(what, code, text);
+						if (code == 401 || JudgeGraphReply(code, false, text).verdict == ReplyVerdict::FINAL) {
+							ThrowBatchPart(what, code, text);
+						}
+						retry_after = std::max(retry_after, 1);
 					}
 				}
 				if (!pending.empty()) {
