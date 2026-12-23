@@ -814,7 +814,7 @@ App-only, `sharepoint_sites()` needs `Sites.Read.All` (or `Sites.ReadWrite.All`)
 | `AADSTS700016` | no app with this client ID in this tenant | copy both IDs from the same app's *Overview* page; use the *Application (client) ID*, not the *Object ID* |
 | `AADSTS7000218` | the app is not a public client | *Authentication → Allow public client flows* → **Enabled**, then **Save** |
 | `AADSTS50173` / `invalid_grant` | the refresh token expired or was revoked | sign in again (recreate the secret without `REFRESH_TOKEN`) |
-| HTTP 403 `accessDenied` | the app lacks a permission, or (with `Sites.Selected`) this site | add it under *API permissions* and click **Grant admin consent** (it shows *Not granted* until then); or grant the site (see *Least privilege*) |
+| HTTP 403 `accessDenied` | the app lacks a permission, or (with `Sites.Selected`) this site | add it under *API permissions* and click **Grant admin consent** (it shows *Not granted* until then); or grant the site (see *Least privilege*). Then run the statement again: it asks for a new token |
 | `site '…' not found` (`itemNotFound`) | no such site at that path, or (with `Sites.Selected`, if Graph hides it) the app was not granted it | check the name; or grant the site (see *Least privilege*) |
 
 > The option is `GRAPH_SCOPE`, **not** `SCOPE`: DuckDB's `CREATE SECRET`

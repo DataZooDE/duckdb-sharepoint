@@ -32,8 +32,9 @@ constexpr std::chrono::seconds kCleanUpTime {10}; // for one request
 } // namespace
 
 //! When the clean-up after a query that stopped has to give up: half a minute
-//! after the site's last answer. A COPY can have written hundreds of files, so
-//! the clean-up as a whole has no limit; without a connection it must end.
+//! after the site's last answer, not counting that it is throttling. A COPY can
+//! have written hundreds of files, so the clean-up as a whole has no limit;
+//! without a connection it must end.
 class CleanUpEnd : public ClientContextState {
 public:
 	http::TimePoint Get() {
@@ -90,8 +91,14 @@ http::Attempt Send(const RequestScope &scope, http::Request request, http::Authe
 	policy.observe = [&](const http::Request &sent, const http::Attempt &a) {
 		scope.Log(sent, a);
 		scope.SawAttempt(a);
-		if (login && a.Answered() && Judge(a).throttled) {
-			IncrementCounter(Counter::THROTTLED);
+		if (login && a.Answered()) {
+			if (Judge(a).throttled) {
+				IncrementCounter(Counter::THROTTLED);
+			} else if (a.response.status == 403) {
+				// A permission is written into the token: the next statement must see
+				// what an administrator has granted since.
+				Tokens().Forget(login->Identity());
+			}
 		}
 	};
 	http::Canceller canceller;
@@ -103,7 +110,12 @@ http::Attempt Send(const RequestScope &scope, http::Request request, http::Authe
 	}
 	http::Outcome done;
 	try {
-		auto &governor = wire.governors.Of(request.origin, login ? login->Identity() : string());
+		// Cleaning up has seconds, and is the last chance to do it: it does not
+		// join a pause that other requests of this login were asked for.
+		http::SharedGovernor alone;
+		auto &governor = urgency == Urgency::CLEAN_UP || scope.Outlives()
+		                     ? alone
+		                     : wire.governors.Of(request.origin, login ? login->Identity() : string());
 		const auto transport = wire.TransportFor(patience);
 		done = http::Exchange({*transport, wire.pool, governor, http::Clock::System()}, std::move(request),
 		                      std::move(canceller), std::move(policy), login)
@@ -157,7 +169,7 @@ void RequestScope::OutliveQuery() {
 }
 
 void RequestScope::SawAttempt(const http::Attempt &attempt) const {
-	if (clean_up && attempt.Answered()) {
+	if (clean_up && attempt.Answered() && !Judge(attempt).throttled) {
 		clean_up->Answered();
 	}
 }

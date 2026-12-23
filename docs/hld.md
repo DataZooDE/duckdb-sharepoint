@@ -1145,6 +1145,12 @@ are in [design/datazoo-http-move.md](design/datazoo-http-move.md).
   succeeded look like a failure: the second one got a 404. A 404 is always
   checked against the file.
 - **Throttling** holds back all requests with the same login, not just the one.
+  A bare 503 is about one address and holds back nothing else. Cleaning up (an
+  upload session, a workbook session, the files of a failed `COPY`) does not
+  join such a pause: it has seconds, and there is no later.
+- **After a 403** the login's next request gets a new token. Permissions are
+  written into a token, so one from before an administrator granted them would
+  fail for up to an hour.
 - **Ctrl-C** ends a read, a pause, a sign-in and the wait for a block another
   thread loads. A single write already sent is waited for. A running `az` is
   not ended.

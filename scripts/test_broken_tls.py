@@ -193,7 +193,9 @@ class Drive(Server):
             self.files["old"] = "out/old.csv"
         self.puts = self.sites = self.tokens = self.alerts = self.stored = self.pages = self.downloads = 0
         self.committed = False
-        self.commits = 0
+        self.commits = self.aborts = 0
+        self.old_token, self.refused = False, 0  # invented-1 is not taken any more, and how often it came all the same
+        self.unavailable, self.gap = 0, 99  # when a file last answered 503, and how long after that another one was asked for
         self.tokens_used = []
         self.database = b""  # what db.duckdb holds
 
@@ -225,7 +227,13 @@ class Drive(Server):
         return reply(conn, status, content if isinstance(content, bytes) else json.dumps(content).encode(), more)
 
     def storage(self, method, path, headers, body):
+        if method == "DELETE":
+            self.aborts += 1
+            return "204 No Content", b""
         if method == "PUT":
+            if self.name == "upload-then-pause-then-ctrl-c":
+                self.asked.set()
+                return "429 Too Many Requests", {}, "Retry-After: 60"
             self.stored += len(body)
             more = ["Connection: close"] if self.name == "upload-one-failed-handshake" else []
             return "202 Accepted", {"nextExpectedRanges": [f"{self.stored}-"]}, *more
@@ -251,18 +259,36 @@ class Drive(Server):
         self.tokens_used.append(token)
         if self.name == "one-new-token" and token == "invented-1" and len(self.tokens_used) > 1:
             return "401 Unauthorized", {"error": {"code": "InvalidAuthenticationToken"}}
+        if self.old_token and token == "invented-1":
+            self.refused += 1
+            return "401 Unauthorized", {"error": {"code": "InvalidAuthenticationToken"}}
+        if self.name == "new-permission" and token == "invented-1":
+            return "403 Forbidden", {"error": {"code": "accessDenied"}}
+        if self.name == "bare-503-of-one-file":
+            if "down.txt" in path:
+                self.unavailable = time.time()
+                return "503 Service Unavailable", b"<html>"
+            if self.unavailable:
+                self.gap = min(self.gap, time.time() - self.unavailable)
         if self.name == "answer-over-64-mib":
             return "200 OK", b'{"value":[],"filler":"' + b"x" * (70 << 20) + b'"}'
         if "/onenote/" in path:
             if method == "POST":
                 self.pages += 1
+                if self.old_token:
+                    return "201 Created", {"id": "page", "title": "Minutes"}
                 return "reset" if self.name.endswith("lost-reply") else ("503 Service Unavailable", b"<html>")
+            self.old_token = self.name == "page-with-a-revoked-token"
             name = "Q4" if "/sections" in path else "Projects"
             return "200 OK", {"value": [{"id": "1-abc", "displayName": name}]}
         if path.endswith("/createUploadSession"):
             return "200 OK", {"uploadUrl": f"https://{STORAGE}{SIGNED}"}
         if "/content" in path and method == "PUT":
             self.puts += 1
+            self.old_token = self.name == "token-ends-between-writes" and self.puts >= 10
+            if self.name == "copy-then-pause-then-ctrl-c" and self.puts == 4:
+                self.asked.set()
+                return "429 Too Many Requests", {}, "Retry-After: 60"
             key = f"item{self.puts}"
             self.files[key] = path.split("root:/")[1].split(":/")[0]
             put = "201 Created", self.item(key)
@@ -381,6 +407,23 @@ DRIVE_CASES = {
         "auto_detect=false, columns={'a': 'INT'});\n", ["128"], [lambda d: d.downloads == 65], 8),
     "one-new-token": ("SELECT size FROM read_blob('sharepoint://a.txt');\n", ["size"],
                       [lambda d: d.tokens == 2, lambda d: d.tokens_used.count("invented-1") == 2], 20),
+    # each request that is refused is sent once more, with a new token that the others use too
+    "token-ends-between-writes": (PARTS, [], [
+        lambda d: len(d.files) == 40, lambda d: d.puts == 40, lambda d: d.tokens == 2,
+        lambda d: d.refused <= 10], 20),  # those under way at that moment; 30 writes follow
+    "page-with-a-revoked-token": (PAGE, [], [lambda d: d.pages == 1, lambda d: d.tokens == 2,
+                                             lambda d: d.refused == 1], 20),
+    # one file that is not available holds up no other
+    "bare-503-of-one-file": (
+        "SELECT size FROM read_blob('sharepoint://down.txt');\nSELECT size FROM read_blob('sharepoint://a.txt');\n",
+        ["HTTP 503 (unavailable)", "size"], [lambda d: d.gap < 1], 20),
+    # the login is told to wait for a minute; what the stopped query left behind is taken away all the same
+    "copy-then-pause-then-ctrl-c": (PARTS, [], [lambda d: d.puts >= 4, lambda d: not d.files], 20),
+    "upload-then-pause-then-ctrl-c": (UPLOAD, [], [lambda d: d.aborts == 1], 20),
+    # a permission is in the next token; an hour with the old one is too long
+    "new-permission": (
+        "SELECT size FROM read_blob('sharepoint://a.txt');\nSELECT size AS again FROM read_blob('sharepoint://a.txt');\n",
+        ["accessDenied", "again"], [lambda d: d.tokens == 2], 20),
     "no-external-access-after-prepare": (
         "PREPARE q AS SELECT content FROM read_text('sharepoint://a.txt');\nSET enable_external_access = false;\n"
         "EXECUTE q;\n", ["disabled by configuration"], [lambda d: d.downloads == 0], 20),
@@ -434,7 +477,7 @@ def run_drive(cli, extension, work, ca, cert, key, name):
     if not name.endswith("ctrl-c") and "still here" not in output:
         problems.append("the next statement was not answered")
     problems += [f"'{text}' is missing from the output" for text in texts if text not in output]
-    may_fail = name.endswith("ctrl-c") or any(t in str(texts) for t in ("Error", "applied", "disabled", "boom"))
+    may_fail = name.endswith("ctrl-c") or any(t in str(texts) for t in ("Error", "applied", "disabled", "boom", "unavailable", "accessDenied"))
     if not may_fail and "Error" in output:
         problems.append("a statement failed")
     problems += [f"check {i + 1} of what the server saw is false" for i, fact in enumerate(facts) if not fact(server)]

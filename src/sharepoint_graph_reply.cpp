@@ -42,8 +42,9 @@ ReplyJudgement JudgeGraphReply(int http_status, bool names_a_pause, const std::s
 	const auto code = GraphErrorCode(body);
 	switch (ClassifyGraphError(http_status, code)) {
 	case GraphErrorKind::THROTTLED: {
+		// Without a word on throttling it is about this address, not the login.
 		const bool bare = IsBareUnavailable(http_status, names_a_pause, code);
-		return {bare ? ReplyVerdict::FAILED : ReplyVerdict::REFUSED, true};
+		return {bare ? ReplyVerdict::FAILED : ReplyVerdict::REFUSED, !bare};
 	}
 	case GraphErrorKind::UNAUTHENTICATED:
 		return {ReplyVerdict::REFUSED, false};

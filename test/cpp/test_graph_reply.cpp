@@ -41,9 +41,9 @@ TEST_CASE("a throttled request has been refused, whatever its status", "[reply]"
 	REQUIRE(Is(JudgeGraphReply(503, true, ""), ReplyVerdict::REFUSED, true));
 }
 
-TEST_CASE("a bare 503 may come from a gateway after Graph has acted", "[reply]") {
-	REQUIRE(Is(JudgeGraphReply(503, false, kPlain), ReplyVerdict::FAILED, true));
-	REQUIRE(Is(JudgeGraphReply(503, false, "<html>"), ReplyVerdict::FAILED, true));
+TEST_CASE("a bare 503 may come from a gateway after Graph has acted, and concerns no other request", "[reply]") {
+	REQUIRE(Is(JudgeGraphReply(503, false, kPlain), ReplyVerdict::FAILED, false));
+	REQUIRE(Is(JudgeGraphReply(503, false, "<html>"), ReplyVerdict::FAILED, false));
 }
 
 TEST_CASE("server errors are repeated, except those that do not go away", "[reply]") {
