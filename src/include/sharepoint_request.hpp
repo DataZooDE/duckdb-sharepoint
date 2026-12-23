@@ -22,5 +22,9 @@ std::string EncodeWorkbookName(const std::string &name);
 //! (bound to one host; Graph keeps the host across pages).
 std::string GraphPathOfLink(const std::string &link);
 
+//! `path` (with its query) as it goes on the request line: what is not allowed
+//! there is percent-encoded, everything else stays as written.
+std::string RequestTarget(const std::string &path);
+
 } // namespace sharepoint
 } // namespace duckdb

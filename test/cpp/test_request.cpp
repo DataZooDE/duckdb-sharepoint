@@ -23,3 +23,10 @@ TEST_CASE("a next link is reduced to path and query, byte for byte", "[request]"
 	REQUIRE(GraphPathOfLink("/v1.0/me/x?$top=2") == "/v1.0/me/x?$top=2");
 	REQUIRE(GraphPathOfLink("https://graph.microsoft.com").empty());
 }
+
+TEST_CASE("an address on the request line has no spaces, controls or other alphabets", "[request]") {
+	REQUIRE(RequestTarget("/v1.0/a b?x=\xc3\xa9\"<>\r\n") == "/v1.0/a%20b?x=%C3%A9%22%3C%3E%0D%0A");
+	const std::string fine = "/v1.0/drives/b!x/root:/a%20b%2Fc:/children?$select=a,b&$expand=c($select=d)&$filter=e%20eq%20'f'";
+	REQUIRE(RequestTarget(fine) == fine);
+	REQUIRE(RequestTarget("/x?$skiptoken=a%2Bb%3D%3D&b=2&a=1+1") == "/x?$skiptoken=a%2Bb%3D%3D&b=2&a=1+1");
+}

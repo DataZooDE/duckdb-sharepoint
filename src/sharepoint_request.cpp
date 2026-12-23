@@ -40,5 +40,20 @@ std::string GraphPathOfLink(const std::string &link) {
 	return slash == std::string::npos ? std::string() : link.substr(slash);
 }
 
+std::string RequestTarget(const std::string &path) {
+	static const char *hex = "0123456789ABCDEF";
+	std::string out;
+	for (unsigned char c : path) {
+		if (c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>') {
+			out += '%';
+			out += hex[c >> 4];
+			out += hex[c & 0xF];
+		} else {
+			out += static_cast<char>(c);
+		}
+	}
+	return out;
+}
+
 } // namespace sharepoint
 } // namespace duckdb
