@@ -35,12 +35,11 @@ public:
 	//! Ctrl-C, and after every error -- the requests of this scope are sent all the
 	//! same: each has a few seconds, and they end when the site does not answer.
 	void OutliveQuery();
-	//! For what outlives the statement that opened it, such as an attached
-	//! database file: every connection reads it, on its own threads. A context
-	//! may be used by its own running query only, so from here on requests run to
-	//! their end and are logged for the database.
-	void LeaveQuery() {
-		query.reset();
+	//! From here on for the owner of a file handle (http::OwningQuery). Without
+	//! one, as for an attached database file, requests run to their end and are
+	//! logged for the database. Opening the file still belongs to the query.
+	void HandOver(weak_ptr<ClientContext> owner) {
+		query = std::move(owner);
 	}
 	//! No user may be asked for anything.
 	bool Outlives() const {

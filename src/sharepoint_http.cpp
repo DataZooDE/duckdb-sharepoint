@@ -103,7 +103,7 @@ http::Attempt Send(const RequestScope &scope, http::Request request, http::Authe
 	}
 	http::Outcome done;
 	try {
-		auto &governor = wire.GovernorOf(request.origin, login ? login->Identity() : string());
+		auto &governor = wire.governors.Of(request.origin, login ? login->Identity() : string());
 		const auto transport = wire.TransportFor(patience);
 		done = http::Exchange({*transport, wire.pool, governor, http::Clock::System()}, std::move(request),
 		                      std::move(canceller), std::move(policy), login)

@@ -32,10 +32,10 @@ public:
 	static Wire &Get();
 
 	http::ConnectionPool pool;
+	//! No limit of our own on requests at a time: DuckDB's threads are one. Only a
+	//! site that throttles lowers it. (Without a number each scan announces its own.)
+	http::Governors governors {1024};
 
-	//! Kept for good: a pause that a site asked for outlives the query that ran
-	//! into it. `login` is a hash, empty for requests without one.
-	http::SharedGovernor &GovernorOf(const http::Origin &origin, const std::string &login);
 	//! Trusts the certificates in SSL_CERT_FILE, else the system's.
 	std::shared_ptr<http::Transport> TransportFor(const Patience &patience);
 
@@ -45,7 +45,6 @@ private:
 		http::TimePoint made;
 	};
 	std::mutex lock;
-	std::map<std::string, std::unique_ptr<http::SharedGovernor>> governors;
 	std::map<std::string, Cached> transports;
 };
 

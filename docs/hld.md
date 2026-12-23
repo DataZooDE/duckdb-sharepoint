@@ -1153,7 +1153,7 @@ are in [design/datazoo-http-move.md](design/datazoo-http-move.md).
   Those requests are sent all the same (`RequestScope::OutliveQuery`): 10 s
   each, until the site has not answered for 30 s, and never with a sign-in.
 - **An attached database file** belongs to no query
-  (`RequestScope::LeaveQuery`). DuckDB opens it with the context of the
+  (`http::OwningQuery`). DuckDB opens it with the context of the
   connection that attaches it, and every connection reads it. Its requests run
   to their end and are logged for the database, without a connection id.
 - **An answer** may have 512 MiB (an attachment 250 MB); downloads, upload

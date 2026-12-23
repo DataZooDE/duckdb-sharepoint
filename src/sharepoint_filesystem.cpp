@@ -8,6 +8,8 @@
 #include "sharepoint_glob.hpp"
 #include "sharepoint_weburl.hpp"
 
+#include "datazoo/http_duckdb/query.hpp"
+
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/file_opener.hpp"
@@ -325,9 +327,7 @@ unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOp
 		handle->meta = std::move(meta);
 		handle->version = uri.version;
 		handle->block_size_bytes = BlockSizeBytes(context);
-		if (flags.MultiClientAccess()) {
-			handle->auth.scope->LeaveQuery();
-		}
+		handle->auth.scope->HandOver(http::OwningQuery(opener, flags));
 		return std::move(handle);
 	});
 }

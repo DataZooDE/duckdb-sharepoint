@@ -19,10 +19,6 @@ namespace {
 //! A changed trust store is noticed then.
 constexpr std::chrono::minutes kTransportAge {5};
 
-//! No limit of our own on requests at a time: DuckDB's threads are one. Only a
-//! site that throttles lowers it. (The library's ceiling without a scan is 1.)
-constexpr uint32_t kRequestsAtATime = 1024;
-
 //! As OpenSSL opens it, so that a path means what it always meant. Empty if
 //! there is no such file: then the system's store decides.
 std::string ReadPemFile(const std::string &path) {
@@ -48,16 +44,6 @@ Wire &Wire::Get() {
 #endif
 	});
 	return *wire.load();
-}
-
-http::SharedGovernor &Wire::GovernorOf(const http::Origin &origin, const std::string &login) {
-	std::lock_guard<std::mutex> guard(lock);
-	auto &slot = governors[origin.Base() + "|" + login];
-	if (!slot) {
-		slot.reset(new http::SharedGovernor());
-		slot->governor.AddScan(kRequestsAtATime);
-	}
-	return *slot;
 }
 
 std::shared_ptr<http::Transport> Wire::TransportFor(const Patience &patience) {

@@ -388,7 +388,7 @@ TokenRoute::TokenRoute(shared_ptr<RequestScope> scope_p, const string &login_end
 	      return Wire::Get().TransportFor(patience);
       }()),
       access {{*transport, Wire::Get().pool,
-               Wire::Get().GovernorOf(http::ParseUrl(login_endpoint).origin, governor), http::Clock::System()}} {
+               Wire::Get().governors.Of(http::ParseUrl(login_endpoint).origin, governor), http::Clock::System()}} {
 	access.redactor = &LiveSecrets();
 	access.timeout = std::chrono::minutes(5); // with all its repeats; silence ends one sooner
 	access.policy.max_retries = tries - 1;
