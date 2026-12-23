@@ -292,7 +292,9 @@ class Drive(Server):
             key = f"item{self.puts}"
             self.files[key] = path.split("root:/")[1].split(":/")[0]
             put = "201 Created", self.item(key)
-            return (put, "slow") if self.puts >= 4 and self.name != "copy-then-error" else put
+            # so that the query is stopped in the middle
+            slow = self.puts >= 4 and self.name in ("copy-then-ctrl-c", "copy-then-time-out")
+            return (put, "slow") if slow else put
         if "/content" in path:
             item = path.split("/items/")[1].split("/")[0]
             return "302 Found", b"", f"Location: https://{STORAGE}{SIGNED}&item={item}"
