@@ -928,7 +928,8 @@ paths, table or list names, or SQL.
 
 `SET enable_external_access = false` stops every request to Microsoft: files,
 functions, `COPY` and attached sites. Files below `allowed_directories` or in
-`allowed_paths` stay reachable. It does not cover the telemetry event at load.
+`allowed_paths` stay reachable. Telemetry stops, too; an event sent when the
+extension was loaded before the setting is not taken back.
 
 ## How it works
 
