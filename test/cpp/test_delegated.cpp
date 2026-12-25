@@ -329,3 +329,15 @@ TEST_CASE("the prompt never claims zero minutes", "[delegated]") {
 	g.expires_in = 900;
 	REQUIRE(DeviceCodePrompt(g).find("valid for 15 minutes") != std::string::npos);
 }
+
+TEST_CASE("a single-tenant app without TENANT_ID is told to give one", "[delegated]") {
+	for (int code : {50194, 50059}) {
+		TokenReply reply;
+		reply.kind = TokenReplyKind::INVALID_CLIENT;
+		reply.error = "invalid_request";
+		reply.aadsts = code;
+		const auto message = DelegatedErrorMessage(reply, "sp_user", "device_code");
+		CHECK(message.find("one tenant only: add TENANT_ID") != std::string::npos);
+		CHECK(message.find("AADSTS" + std::to_string(code)) != std::string::npos);
+	}
+}

@@ -334,6 +334,11 @@ std::string DelegatedErrorMessage(const TokenReply &reply, const std::string &se
 		what = "the Entra ID token endpoint returned an unexpected reply";
 		break;
 	}
+	// Signing in through "common" (no TENANT_ID) with a single-tenant app.
+	if (reply.aadsts == 50194 || reply.aadsts == 50059) {
+		what = "the app registration is for one tenant only: add TENANT_ID (your directory's id or domain) to the "
+		       "secret, or make the app multi-tenant";
+	}
 	// The short `error` and the AADSTS number are enough to look a failure up;
 	// error_description is never shown (it can echo configuration detail).
 	std::string detail;
