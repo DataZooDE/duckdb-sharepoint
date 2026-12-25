@@ -47,6 +47,50 @@ TEST_CASE("the delegated scope follows the Graph cloud and asks for a refresh to
 	        "offline_access");
 }
 
+TEST_CASE("a consumers or bare sign-in asks for files only", "[delegated]") {
+	// (tenant as the secret writes it, whether it names a site)
+	REQUIRE(UsesFilesOnlyScope("", false));
+	REQUIRE(UsesFilesOnlyScope("consumers", false));
+	REQUIRE(UsesFilesOnlyScope("Consumers", true));
+	// Everything else is as before, so existing secrets do not change.
+	REQUIRE_FALSE(UsesFilesOnlyScope("", true));
+	REQUIRE_FALSE(UsesFilesOnlyScope("common", false));
+	REQUIRE_FALSE(UsesFilesOnlyScope("organizations", false));
+	REQUIRE_FALSE(UsesFilesOnlyScope("contoso.onmicrosoft.com", false));
+
+	REQUIRE(DelegatedGraphScope("https://graph.microsoft.com/", true) ==
+	        "https://graph.microsoft.com/Files.ReadWrite.All offline_access");
+}
+
+TEST_CASE("an omitted TENANT_ID is common; an omitted CLIENT_ID has no default yet", "[delegated]") {
+	const std::string global = "https://graph.microsoft.com";
+	const auto app = ResolveDelegatedApp("", "", global, "");
+	REQUIRE(app.tenant == "common");
+	REQUIRE(app.client_id.empty());
+	// What the extension ships today: no default app is registered.
+	REQUIRE(std::string(kDefaultPublicClientId).empty());
+}
+
+TEST_CASE("the default client id applies to the global cloud only", "[delegated]") {
+	const std::string def = "default-app";
+	REQUIRE(ResolveDelegatedApp("", "", "https://graph.microsoft.com", def).client_id == def);
+	REQUIRE(ResolveDelegatedApp("", "", "https://Graph.Microsoft.com/", def).client_id == def);
+	for (const char *sovereign : {"https://graph.microsoft.us", "https://dod-graph.microsoft.us",
+	                              "https://microsoftgraph.chinacloudapi.cn", "https://graph.microsoft.com.evil.example"}) {
+		INFO(sovereign);
+		const auto app = ResolveDelegatedApp("", "", sovereign, def);
+		REQUIRE(app.client_id.empty());
+		REQUIRE(app.tenant == "common");
+		REQUIRE(ResolveDelegatedApp("", "mine", sovereign, def).client_id == "mine");
+	}
+}
+
+TEST_CASE("what the secret writes wins over the defaults", "[delegated]") {
+	const auto app = ResolveDelegatedApp("contoso.onmicrosoft.com", "mine", "https://graph.microsoft.com", "default-app");
+	REQUIRE(app.tenant == "contoso.onmicrosoft.com");
+	REQUIRE(app.client_id == "mine");
+}
+
 TEST_CASE("entra v2 endpoint URLs", "[delegated]") {
 	REQUIRE(EntraUrl("https://login.microsoftonline.com", "contoso.onmicrosoft.com", "devicecode") ==
 	        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/devicecode");
@@ -284,4 +328,16 @@ TEST_CASE("the prompt never claims zero minutes", "[delegated]") {
 	REQUIRE(DeviceCodePrompt(g).find("valid for 1 minutes") != std::string::npos);
 	g.expires_in = 900;
 	REQUIRE(DeviceCodePrompt(g).find("valid for 15 minutes") != std::string::npos);
+}
+
+TEST_CASE("a single-tenant app without TENANT_ID is told to give one", "[delegated]") {
+	for (int code : {50194, 50059}) {
+		TokenReply reply;
+		reply.kind = TokenReplyKind::INVALID_CLIENT;
+		reply.error = "invalid_request";
+		reply.aadsts = code;
+		const auto message = DelegatedErrorMessage(reply, "sp_user", "device_code");
+		CHECK(message.find("one tenant only: add TENANT_ID") != std::string::npos);
+		CHECK(message.find("AADSTS" + std::to_string(code)) != std::string::npos);
+	}
 }

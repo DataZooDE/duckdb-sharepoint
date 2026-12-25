@@ -42,6 +42,15 @@ std::string StripTrailingSlashes(std::string s) {
 	return s;
 }
 
+std::string Lower(std::string s) {
+	for (auto &c : s) {
+		if (c >= 'A' && c <= 'Z') {
+			c = static_cast<char>(c - 'A' + 'a');
+		}
+	}
+	return s;
+}
+
 std::string StringField(const picojson::object &o, const char *key) {
 	auto it = o.find(key);
 	if (it != o.end() && it->second.is<std::string>()) {
@@ -119,11 +128,7 @@ bool IsAllowedVerificationUri(const std::string &uri) {
 	if (host.empty() || host.find_first_of("@:[]") != std::string::npos) {
 		return false; // userinfo, port, IPv6 literal
 	}
-	for (auto &c : host) {
-		if (c >= 'A' && c <= 'Z') {
-			c = static_cast<char>(c - 'A' + 'a');
-		}
-	}
+	host = Lower(host);
 	for (const char *domain :
 	     {"microsoft.com", "microsoftonline.com", "microsoftonline.us", "microsoftonline.cn", "chinacloudapi.cn"}) {
 		const std::string d(domain);
@@ -149,9 +154,25 @@ std::string FormUrlEncode(const FormParams &params) {
 	return out;
 }
 
-std::string DelegatedGraphScope(const std::string &graph_endpoint) {
+DelegatedApp ResolveDelegatedApp(const std::string &tenant, const std::string &client_id,
+                                 const std::string &graph_endpoint, const std::string &default_client_id) {
+	DelegatedApp app;
+	app.tenant = tenant.empty() ? "common" : tenant;
+	app.client_id = client_id;
+	if (app.client_id.empty() && Lower(StripTrailingSlashes(graph_endpoint)) == "https://graph.microsoft.com") {
+		app.client_id = default_client_id;
+	}
+	return app;
+}
+
+bool UsesFilesOnlyScope(const std::string &written_tenant, bool names_site) {
+	return Lower(written_tenant) == "consumers" || (written_tenant.empty() && !names_site);
+}
+
+std::string DelegatedGraphScope(const std::string &graph_endpoint, bool files_only) {
 	const std::string g = StripTrailingSlashes(graph_endpoint);
-	return g + "/Files.ReadWrite.All " + g + "/Sites.ReadWrite.All offline_access";
+	const std::string sites = files_only ? std::string() : g + "/Sites.ReadWrite.All ";
+	return g + "/Files.ReadWrite.All " + sites + "offline_access";
 }
 
 std::string EntraUrl(const std::string &login_endpoint, const std::string &tenant, const std::string &leaf) {
@@ -312,6 +333,11 @@ std::string DelegatedErrorMessage(const TokenReply &reply, const std::string &se
 	default:
 		what = "the Entra ID token endpoint returned an unexpected reply";
 		break;
+	}
+	// Signing in through "common" (no TENANT_ID) with a single-tenant app.
+	if (reply.aadsts == 50194 || reply.aadsts == 50059) {
+		what = "the app registration is for one tenant only: add TENANT_ID (your directory's id or domain) to the "
+		       "secret, or make the app multi-tenant";
 	}
 	// The short `error` and the AADSTS number are enough to look a failure up;
 	// error_description is never shown (it can echo configuration detail).

@@ -658,6 +658,8 @@ TEST_CASE("tenant ids are a GUID or a domain", "[identity]") {
 	REQUIRE(IsValidTenantId("72f988bf-86f1-41af-91ab-2d7cd011db47"));
 	REQUIRE(IsValidTenantId("contoso.onmicrosoft.com"));
 	REQUIRE(IsValidTenantId("organizations"));
+	REQUIRE(IsValidTenantId("common"));
+	REQUIRE(IsValidTenantId("consumers"));
 	for (const char *bad : {"", "a/b", "x?y", "x#y", "..", "a b", "contoso.com/../evil", "%2e%2e"}) {
 		INFO(bad);
 		REQUIRE_FALSE(IsValidTenantId(bad));

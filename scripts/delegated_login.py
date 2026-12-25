@@ -17,6 +17,15 @@ Writes (mode 0600, replacing the file):
         SHAREPOINT_USER_REFRESH_TOKEN='...'
 
 Load it in the test shell with `set -a; source .env.sharepoint.delegated; set +a`.
+
+A personal Microsoft account (tenant `consumers`, Files.ReadWrite.All only):
+
+    SHAREPOINT_PERSONAL_CLIENT_ID=... \\
+        python3 scripts/delegated_login.py --personal   # or: make delegated_login_personal
+
+writes SHAREPOINT_PERSONAL_CLIENT_ID and SHAREPOINT_PERSONAL_REFRESH_TOKEN to
+its own file, .env.sharepoint.personal (SHAREPOINT_PERSONAL_ENV_FILE to write
+elsewhere), so the work token stays as it is.
 The Entra app needs "Allow public client flows" enabled and delegated
 Files.ReadWrite.All, Sites.ReadWrite.All and offline_access consented.
 
@@ -149,31 +158,38 @@ def _as_int(v, default: int) -> int:
         return default
 
 
-def endpoints(env: dict[str, str]) -> tuple[str, str, str, str]:
+def endpoints(env: dict[str, str], personal: bool = False) -> tuple[str, str, str, str]:
     """Validate the tenant, client id and endpoints; return (tenant, client_id,
     the oauth2/v2.0 base URL, the delegated scope). Shared with
     scripts/rotate_refresh_token.py. Raises LoginError before any request."""
-    tenant = env.get("SHAREPOINT_TENANT_ID", "")
-    client_id = env.get("SHAREPOINT_DELEGATED_CLIENT_ID", "")
+    client_var = "SHAREPOINT_PERSONAL_CLIENT_ID" if personal else "SHAREPOINT_DELEGATED_CLIENT_ID"
+    tenant = "consumers" if personal else env.get("SHAREPOINT_TENANT_ID", "")
+    client_id = env.get(client_var, "")
+    if personal and not client_id:
+        raise LoginError(f"set {client_var}")
     if not tenant or not client_id:
         raise LoginError("set SHAREPOINT_TENANT_ID and SHAREPOINT_DELEGATED_CLIENT_ID")
     if not TENANT.fullmatch(tenant) or tenant in (".", "..") or ".." in tenant:
         raise LoginError("SHAREPOINT_TENANT_ID must be a tenant GUID or domain")
     if not GUID.fullmatch(client_id):
-        raise LoginError("SHAREPOINT_DELEGATED_CLIENT_ID must be the app's client id (a GUID)")
+        raise LoginError(f"{client_var} must be the app's client id (a GUID)")
     login_host = https_base(env.get("SHAREPOINT_LOGIN_ENDPOINT", "https://login.microsoftonline.com"),
                             ALLOWED_LOGIN_HOSTS, "SHAREPOINT_LOGIN_ENDPOINT")
     graph = https_base(env.get("SHAREPOINT_GRAPH_ENDPOINT", "https://graph.microsoft.com"),
                        ALLOWED_GRAPH_HOSTS, "SHAREPOINT_GRAPH_ENDPOINT")
-    scope = f"{graph}/Files.ReadWrite.All {graph}/Sites.ReadWrite.All offline_access"
+    if personal and (login_host, graph) != ("https://login.microsoftonline.com", "https://graph.microsoft.com"):
+        raise LoginError("personal accounts exist in the global cloud only: unset SHAREPOINT_LOGIN_ENDPOINT and "
+                         "SHAREPOINT_GRAPH_ENDPOINT")
+    sites = "" if personal else f"{graph}/Sites.ReadWrite.All "
+    scope = f"{graph}/Files.ReadWrite.All {sites}offline_access"
     return tenant, client_id, f"{login_host}/{tenant}/oauth2/v2.0", scope
 
 
 def login(env: dict[str, str], post_fn: Callable[[str, dict], tuple[int, dict]] = post,
           sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-          say: Callable[[str], None] = lambda s: print(s, flush=True)) -> dict[str, str]:
+          say: Callable[[str], None] = lambda s: print(s, flush=True), personal: bool = False) -> dict[str, str]:
     """Run the flow and return the values to write. Raises LoginError."""
-    tenant, client_id, base, scope = endpoints(env)
+    tenant, client_id, base, scope = endpoints(env, personal)
     status, grant = post_fn(f"{base}/devicecode", {"client_id": client_id, "scope": scope})
     if status != 200 or not isinstance(grant.get("device_code"), str):
         raise LoginError(f"device-code request failed: HTTP {status} ({describe(grant)})")
@@ -222,6 +238,8 @@ def login(env: dict[str, str], post_fn: Callable[[str, dict], tuple[int, dict]] 
         raise LoginError("no refresh token was issued -- is offline_access consented for the app?")
     if not isinstance(refresh, str) or not TOKEN.fullmatch(refresh):
         raise LoginError("the refresh token has an unexpected shape; refusing to write it to a sourced file")
+    if personal:
+        return {"SHAREPOINT_PERSONAL_CLIENT_ID": client_id, "SHAREPOINT_PERSONAL_REFRESH_TOKEN": refresh}
     return {
         "SHAREPOINT_TENANT_ID": tenant,
         "SHAREPOINT_DELEGATED_CLIENT_ID": client_id,
@@ -229,10 +247,17 @@ def login(env: dict[str, str], post_fn: Callable[[str, dict], tuple[int, dict]] 
     }
 
 
-def main() -> None:
-    out = Path(os.environ.get("SHAREPOINT_DELEGATED_ENV_FILE", REPO_ROOT / ".env.sharepoint.delegated"))
+def main(argv: list[str] | None = None) -> None:
+    args = sys.argv[1:] if argv is None else argv
+    if args not in ([], ["--personal"]):
+        print("usage: delegated_login.py [--personal]", file=sys.stderr)
+        sys.exit(2)
+    personal = bool(args)
+    var, name = (("SHAREPOINT_PERSONAL_ENV_FILE", ".env.sharepoint.personal") if personal
+                 else ("SHAREPOINT_DELEGATED_ENV_FILE", ".env.sharepoint.delegated"))
+    out = Path(os.environ.get(var, REPO_ROOT / name))
     try:
-        values = login(dict(os.environ))
+        values = login(dict(os.environ), personal=personal)
         write_env(out, values)
     except LoginError as e:
         print(f"delegated_login: {e}", file=sys.stderr)

@@ -187,11 +187,12 @@ unique_ptr<BaseSecret> CreateConfigSecret(ClientContext &, CreateSecretInput &in
 // ---------------------------------------------------------------------------
 // PROVIDER device_code / authorization_code -- delegated (user) auth.
 //
-// A PUBLIC client: TENANT_ID + CLIENT_ID of an Entra app with "Allow public
-// client flows" enabled (device code) or an http://localhost "Mobile and
-// desktop applications" redirect (authorization code), and delegated
+// A PUBLIC client: CLIENT_ID of an Entra app with "Allow public client flows"
+// enabled (device code) or an http://localhost "Mobile and desktop
+// applications" redirect (authorization code), and delegated
 // Files.ReadWrite.All / Sites.ReadWrite.All / offline_access consented. There is
-// no CLIENT_SECRET option: a public client never holds one.
+// no CLIENT_SECRET option: a public client never holds one. TENANT_ID and
+// CLIENT_ID default at first use (ResolveDelegatedApp).
 //
 // Creation stores configuration ONLY -- the sign-in runs at first use (as in
 // gdrive), so CREATE SECRET never blocks on a human and is testable offline.
@@ -205,13 +206,16 @@ void CopyDelegatedOptions(CreateSecretInput &input, KeyValueSecret &result, cons
 	CopyOption(input, result, "refresh_token");
 	CopyLocationOptions(input, result);
 	CopyOption(input, result, "graph_scope");
-	if (!HasNonEmptyOption(input, "tenant_id") || !HasNonEmptyOption(input, "client_id")) {
+	// The sovereign-cloud case is checked at first use: the cloud is a setting,
+	// which may change after this.
+	if (!HasNonEmptyOption(input, "client_id") && string(kDefaultPublicClientId).empty()) {
 		throw InvalidInputException(
-		    "sharepoint secret (PROVIDER %s) needs TENANT_ID and CLIENT_ID of an Entra app registration with "
+		    "sharepoint secret (PROVIDER %s) needs CLIENT_ID of an Entra app registration with "
 		    "public client flows enabled and the delegated Files.ReadWrite.All, Sites.ReadWrite.All and "
 		    "offline_access permissions, e.g.\n"
 		    "  CREATE SECRET sp_user (TYPE sharepoint, PROVIDER %s,\n"
-		    "                         TENANT_ID '...', CLIENT_ID '...', SITE_URL 'https://contoso.sharepoint.com/sites/Sales');",
+		    "                         TENANT_ID '...', CLIENT_ID '...', SITE_URL 'https://contoso.sharepoint.com/sites/Sales');\n"
+		    "TENANT_ID may be left out if the app accepts accounts of any organisation.",
 		    provider, provider);
 	}
 	// Redacted from the outset: the refresh token is written back after the

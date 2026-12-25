@@ -26,10 +26,34 @@ using FormParams = std::vector<std::pair<std::string, std::string>>;
 //! bytes pass through; everything else (including space) is %XX-encoded.
 std::string FormUrlEncode(const FormParams &params);
 
+//! The DataZoo public client app for delegated sign-in. EMPTY until the app is
+//! registered: while it is, a secret must give CLIENT_ID.
+constexpr const char *kDefaultPublicClientId = "";
+
+//! The tenant and app a device_code / authorization_code sign-in uses.
+struct DelegatedApp {
+	std::string tenant;
+	std::string client_id;
+};
+
+//! Fill in what the secret left out (`tenant`, `client_id` as written; empty:
+//! not given). The tenant becomes "common". The client id becomes
+//! `default_client_id`, but only on the global cloud (graph.microsoft.com):
+//! an app registered there does not exist in a sovereign cloud. An empty
+//! client id in the result means the secret must give one.
+DelegatedApp ResolveDelegatedApp(const std::string &tenant, const std::string &client_id,
+                                 const std::string &graph_endpoint, const std::string &default_client_id);
+
+//! Whether a sign-in asks for files only: TENANT_ID 'consumers' (a personal
+//! account has no sites), or no TENANT_ID and no SITE_URL / SITE_ID.
+//! `written_tenant` is the secret's own TENANT_ID, before any default.
+bool UsesFilesOnlyScope(const std::string &written_tenant, bool names_site);
+
 //! The delegated scope for the Graph cloud `graph_endpoint` belongs to:
-//! "<graph>/Files.ReadWrite.All <graph>/Sites.ReadWrite.All offline_access".
+//! "<graph>/Files.ReadWrite.All <graph>/Sites.ReadWrite.All offline_access",
+//! without Sites.ReadWrite.All when `files_only` (UsesFilesOnlyScope).
 //! offline_access is what makes Entra issue a refresh token at all.
-std::string DelegatedGraphScope(const std::string &graph_endpoint);
+std::string DelegatedGraphScope(const std::string &graph_endpoint, bool files_only = false);
 
 //! "<login>/<tenant>/oauth2/v2.0/<leaf>" -- leaf is "token", "devicecode" or
 //! "authorize". Trailing slashes on `login_endpoint` are dropped. The caller

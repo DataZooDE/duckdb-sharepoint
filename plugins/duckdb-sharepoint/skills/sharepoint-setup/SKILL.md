@@ -32,8 +32,8 @@ LOAD sharepoint;
 | `client_credentials` (default) | unattended, as an app | `TENANT_ID`, `CLIENT_ID`, `CLIENT_SECRET` |
 | `client_certificate` | unattended, app with a certificate | `TENANT_ID`, `CLIENT_ID`, `CERTIFICATE_PATH` (PEM: cert + RSA key), optional `CERTIFICATE_PASSWORD` |
 | `credential_chain` | in Azure, no secret: workload identity, then managed identity (App Service / IMDS), then `az` CLI | optional `CLIENT_ID` of a user-assigned identity |
-| `device_code` | as yourself, any shell | `TENANT_ID`, `CLIENT_ID` (public client), optional `REFRESH_TOKEN` |
-| `authorization_code` | as yourself, browser on this machine | `TENANT_ID`, `CLIENT_ID`, optional `REDIRECT_PORT` (8020) |
+| `device_code` | as yourself, any shell | `CLIENT_ID` (public client), optional `TENANT_ID`, `REFRESH_TOKEN` |
+| `authorization_code` | as yourself, browser on this machine | `CLIENT_ID`, optional `TENANT_ID`, `REDIRECT_PORT` (8020) |
 | `config` | a token you have | `ACCESS_TOKEN`, or `REFRESH_TOKEN` + `TENANT_ID` + `CLIENT_ID` |
 
 Every provider also takes where `sharepoint://` paths hang off: `SITE_URL` (the site's address
@@ -78,7 +78,8 @@ names any drive. App-only `sharepoint_sites()` needs `Sites.Read.All` or `Sites.
   (`POST /sites/{site-id}/permissions` with `{"roles":["write"],"grantedToIdentities":[{"application":{"id":"<app id>"}}]}`).
   A site not granted is refused (HTTP 403, or `site '…' not found`) with a hint naming
   Sites.Selected.
-- Delegated: `Files.ReadWrite.All Sites.ReadWrite.All offline_access`.
+- Delegated: `Files.ReadWrite.All Sites.ReadWrite.All offline_access`. Without `TENANT_ID`
+  (it means `common`) and without `SITE_URL` / `SITE_ID`: no `Sites.ReadWrite.All`.
 
 ## Errors
 | error | fix |

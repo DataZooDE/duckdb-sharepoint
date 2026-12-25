@@ -22,9 +22,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_dotenv() -> None:
-    """Load .env.sharepoint (app-only) and .env.sharepoint.delegated (written by
-    scripts/delegated_login.py) without a dependency. The environment wins."""
-    for name in (".env.sharepoint", ".env.sharepoint.delegated"):
+    """Load .env.sharepoint (app-only) and .env.sharepoint.delegated / .personal
+    (written by scripts/delegated_login.py) without a dependency. The
+    environment wins."""
+    for name in (".env.sharepoint", ".env.sharepoint.delegated", ".env.sharepoint.personal"):
         _load_env_file(REPO_ROOT / name)
 
 
@@ -44,7 +45,7 @@ def scrub(text: str) -> str:
     may end up in a failure report (and so in CI logs)."""
     for name in ("SHAREPOINT_USER_REFRESH_TOKEN", "SHAREPOINT_CLIENT_SECRET", "SHAREPOINT_SELECTED_CLIENT_SECRET",
                  "SHAREPOINT_SELECTED_CLIENT_ID", "SHAREPOINT_CERTIFICATE_PASSWORD", "SHAREPOINT_CERT_CLIENT_ID",
-                 "SHAREPOINT_DELEGATED_CLIENT_ID",
+                 "SHAREPOINT_DELEGATED_CLIENT_ID", "SHAREPOINT_PERSONAL_REFRESH_TOKEN", "SHAREPOINT_PERSONAL_CLIENT_ID",
                  "SHAREPOINT_CLIENT_ID", "SHAREPOINT_TENANT_ID"):
         value = os.environ.get(name)
         if value:

@@ -43,8 +43,8 @@ if git grep -nEI "(^|[^A-Za-z0-9_.-])[01]\.A[A-Za-z0-9_-]{200,}" -- 'src/**' 'te
 fi
 for f in $(git ls-files); do
 	case "$f" in *.example) ;; *) continue ;; esac
-	if grep -qE '^SHAREPOINT_USER_REFRESH_TOKEN=.+' "$f"; then
-		echo "ERROR: $f has a value for SHAREPOINT_USER_REFRESH_TOKEN (keep it empty)"
+	if grep -qE '^SHAREPOINT_(USER|PERSONAL)_REFRESH_TOKEN=.+' "$f"; then
+		echo "ERROR: $f has a value for a refresh token (keep it empty)"
 		fail=1
 	fi
 done

@@ -8,7 +8,7 @@
 require sharepoint
 
 # ---------------------------------------------------------------------------
-# PROVIDER device_code: a public client. TENANT_ID + CLIENT_ID, no secret.
+# PROVIDER device_code: a public client. CLIENT_ID (+ optional TENANT_ID), no secret.
 # CREATE SECRET makes no network call; the sign-in runs at first use.
 # ---------------------------------------------------------------------------
 statement ok
@@ -26,15 +26,20 @@ FROM duckdb_secrets() WHERE name = 'sp_dc';
 ----
 device_code	true
 
-statement error
+# TENANT_ID is optional (it means 'common'); CLIENT_ID is not, as long as the
+# extension ships no default app.
+statement ok
 CREATE OR REPLACE SECRET sp_dc (TYPE sharepoint, PROVIDER device_code, CLIENT_ID 'x', DRIVE_ID 'b!x');
+
+statement error
+CREATE OR REPLACE SECRET sp_dc (TYPE sharepoint, PROVIDER device_code);
 ----
-needs TENANT_ID and CLIENT_ID
+needs CLIENT_ID
 
 statement error
 CREATE OR REPLACE SECRET sp_dc (TYPE sharepoint, PROVIDER device_code, TENANT_ID 't', DRIVE_ID 'b!x');
 ----
-needs TENANT_ID and CLIENT_ID
+needs CLIENT_ID
 
 # A public client never holds a client secret: the option does not exist.
 # (DuckDB quotes the name 'client_secret' up to 1.5 and "client_secret" in 2.0.)
@@ -139,7 +144,10 @@ REDIRECT_PORT must be a port between 1024 and 65535
 statement error
 CREATE OR REPLACE SECRET sp_ac (TYPE sharepoint, PROVIDER authorization_code, TENANT_ID 't', DRIVE_ID 'b!x');
 ----
-needs TENANT_ID and CLIENT_ID
+needs CLIENT_ID
+
+statement ok
+CREATE OR REPLACE SECRET sp_ac (TYPE sharepoint, PROVIDER authorization_code, CLIENT_ID 'c');
 
 statement ok
 DROP SECRET sp_ac;
