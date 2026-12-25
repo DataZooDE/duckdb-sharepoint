@@ -21,7 +21,7 @@
 #include "sharepoint_vfs_functions.hpp"
 
 #ifndef EMSCRIPTEN
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 #endif
 
 #include "duckdb/main/config.hpp"
@@ -55,6 +55,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// Anonymous usage telemetry, as in the sibling DataZoo extensions. Opt out
 	// with `SET sharepoint_telemetry_enabled = false` or the environment
 	// variable DATAZOO_DISABLE_TELEMETRY.
+	// Before any event: none is sent while enable_external_access is false.
+	FollowExternalAccess(loader.GetDatabaseInstance());
 	PostHogTelemetry::Instance().SetAPIKey("phc_t3wwRLtpyEmLHYaZCSszG0MqVr74J6wnCrj9D41zk2t");
 	PostHogTelemetry::Instance().SetProduct("sharepoint", sharepoint::SharepointVersion(), "oss");
 	PostHogTelemetry::Instance().AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
