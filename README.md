@@ -664,8 +664,12 @@ LOAD sharepoint;
   - `DRIVE_ID` (`b!...`) or `SITE_ID` (Graph ids), as returned by
     `sharepoint_drives()` / `sharepoint_sites()`.
 
-  Each is resolved once and cached. A secret may name none of them: browser
-  addresses, `site :=` and the discovery functions don't need one.
+  Each is resolved once and cached. A secret may name none of them. With a
+  **user sign-in** (`device_code`, `authorization_code`, `config`),
+  `sharepoint://` paths are then in **your own OneDrive**. An app-only secret
+  has no OneDrive of its own, and `credential_chain` needs a site or a drive.
+  Lists and OneNote still take their site from `site :=` or the secret, and
+  browser addresses and the discovery functions need neither.
 - Optional `GRAPH_SCOPE`, which defaults to `<graph endpoint>/.default`, i.e.
   the right cloud.
 
@@ -759,10 +763,13 @@ settings:
 - The **delegated** permissions `Files.ReadWrite.All`, `Sites.ReadWrite.All`
   and `offline_access`, consented.
 
+Name no site or drive to work in your own OneDrive; add `SITE_URL` or
+`DRIVE_ID` for a document library.
+
 ```sql
 CREATE PERSISTENT SECRET sp_me (TYPE sharepoint, PROVIDER device_code,
-    TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID '...', DRIVE_ID 'b!...');
-SELECT * FROM read_csv('sharepoint://Shared/report.csv');
+    TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID '...');
+SELECT * FROM read_csv('sharepoint://Shared/report.csv');   -- in your own OneDrive
 -- sharepoint: to sign in, open https://login.microsoft.com/device and enter the code ABCD1234 (valid for 15 minutes)
 ```
 

@@ -91,6 +91,10 @@ bool IsDelegatedCredential(const std::string &provider, bool has_client_secret) 
 	       (provider == "config" && !has_client_secret);
 }
 
+bool MayUseOwnDrive(const std::string &provider) {
+	return provider == "device_code" || provider == "authorization_code" || provider == "config";
+}
+
 bool IsValidUserCode(const std::string &user_code) {
 	if (user_code.empty() || user_code.size() > 16) {
 		return false;

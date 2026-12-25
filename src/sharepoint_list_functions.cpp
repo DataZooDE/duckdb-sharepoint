@@ -458,8 +458,9 @@ ListTarget ResolveList(ClientContext &context, const string &list, const string 
 	ListTarget t;
 	// Lists hang off a site, not a path: the secret in scope for the drive
 	// root is the one used.
-	// A named site needs no drive in the secret (#95); the secret's own site does.
-	t.auth = GetAuthContext(context, site.empty());
+	// No own-OneDrive fallback: without `site` it is the secret's configured
+	// site, and ResolveSite says so when the secret has none (#95).
+	t.auth = GetAuthContext(context, false);
 	GraphClient client(t.auth);
 	t.site_id = ResolveSite(client, t.auth, site);
 
@@ -2109,7 +2110,7 @@ CatalogList CatalogListOf(ClientContext &context, const string &site_id, const s
 
 string CreateListForCatalog(ClientContext &context, const string &site_id, const string &name,
                             const vector<string> &column_names, const vector<LogicalType> &column_types) {
-	const auto auth = GetAuthContext(context);
+	const auto auth = GetAuthContext(context, false); // the site is given
 	const string what = "a new list '" + name + "'";
 	picojson::array columns;
 	case_insensitive_set_t internal_names;
@@ -2196,7 +2197,7 @@ string CreateListForCatalog(ClientContext &context, const string &site_id, const
 }
 
 vector<CatalogList> ListCatalogLists(ClientContext &context, const string &site, string &site_id) {
-	const auto auth = GetAuthContext(context);
+	const auto auth = GetAuthContext(context, false);
 	GraphClient client(auth);
 	site_id = ResolveSite(client, auth, site);
 	const string what = "the lists of site '" + (site.empty() ? string("(the secret's)") : site) + "'";

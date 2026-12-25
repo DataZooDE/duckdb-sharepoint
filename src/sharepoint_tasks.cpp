@@ -107,7 +107,7 @@ struct RowsBindData : public TableFunctionData {
 };
 
 GraphClient Client(ClientContext &context, AuthContext &auth) {
-	auth = GetAuthContext(context);
+	auth = GetAuthContext(context, false); // tasks hang off no drive
 	return GraphClient(auth);
 }
 
