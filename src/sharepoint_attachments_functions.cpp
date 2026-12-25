@@ -84,8 +84,8 @@ unique_ptr<FunctionData> AttachmentsBind(ClientContext &context, TableFunctionBi
 				}
 			}
 		}
-		// As read_sharepoint_list: a named site needs no drive in the secret.
-		auto auth = GetAuthContext(context, site.empty());
+		// As read_sharepoint_list: the site is named or the secret's, never /me.
+		auto auth = GetAuthContext(context, false);
 		GraphClient client(auth);
 		const auto site_id = ResolveSiteId(client, auth, site);
 		const string what = "list '" + list + "'" + (site.empty() ? string() : " on site '" + site + "'");

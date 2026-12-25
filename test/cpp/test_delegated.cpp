@@ -232,6 +232,18 @@ TEST_CASE("which credentials are delegated (user) ones", "[delegated]") {
 	REQUIRE_FALSE(IsDelegatedCredential("client_credentials", false));
 }
 
+TEST_CASE("which secrets may address the signed-in user's own OneDrive", "[delegated]") {
+	REQUIRE(MayUseOwnDrive("device_code"));
+	REQUIRE(MayUseOwnDrive("authorization_code"));
+	// Pasted tokens, with or without a client secret: a refresh token is a
+	// user's; a lone access token may be an app's, which only /me/drive tells.
+	REQUIRE(MayUseOwnDrive("config"));
+	// App and workload identities have no user.
+	REQUIRE_FALSE(MayUseOwnDrive("client_credentials"));
+	REQUIRE_FALSE(MayUseOwnDrive("client_certificate"));
+	REQUIRE_FALSE(MayUseOwnDrive("credential_chain"));
+}
+
 TEST_CASE("user codes are short and printable", "[delegated]") {
 	REQUIRE(IsValidUserCode("GW68JTTUN"));
 	REQUIRE(IsValidUserCode("ABCD-1234"));

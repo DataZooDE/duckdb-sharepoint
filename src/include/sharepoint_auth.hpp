@@ -32,8 +32,12 @@ struct AuthContext {
 	shared_ptr<datazoo::http::Authenticator> login;
 	//! The Graph drive id (`b!...`) every path hangs off. Resolved from the
 	//! secret's DRIVE_ID, or derived from SITE_ID (the site's default document
-	//! library) when only a site was given.
+	//! library) when only a site was given, or the signed-in user's own
+	//! OneDrive when a user sign-in names neither.
 	string drive_id;
+	//! Graph's driveType ("personal", "business", "documentLibrary"); empty when
+	//! unknown -- it is only looked up with the user's own OneDrive.
+	string drive_type;
 	//! Graph base URL (sharepoint_graph_endpoint), no trailing slash.
 	string graph_endpoint;
 	//! Fingerprint of the credentials and cloud alone: with another drive id,
@@ -67,9 +71,11 @@ struct AuthContext {
 //!     first use (sharepoint_delegated_flow.hpp), the refresh token stored
 //!     back into the secret, then grant_type=refresh_token as a public client.
 //!
-//! `require_drive` false: a secret that names no drive (no SITE_URL,
-//! DRIVE_ID or SITE_ID) is accepted with an empty drive_id -- for the
-//! discovery functions that find one (#95).
+//! `require_drive` true is for files: a secret of a signed-in user that names
+//! no drive (no SITE_URL, DRIVE_ID or SITE_ID) means the user's own OneDrive.
+//! False: such a secret is accepted with an empty drive_id and /me/drive is not
+//! asked -- for what hangs off no drive (discovery #95, mail, tasks) or off a
+//! site, which the caller must then be named (lists, OneNote).
 AuthContext GetAuthContext(optional_ptr<FileOpener> opener, const string &path, bool require_drive = true);
 //! For a function on something else than files (a list, mail, ...), which hangs
 //! off the secret of the drive root. Throws if enable_external_access is off.

@@ -48,6 +48,8 @@ namespace {
 
 mutex g_cache_lock;
 unordered_map<string, string> g_site_drives; // fingerprint of (credentials, site) -> drive id
+//! A signed-in user's own OneDrive: (drive id, driveType), per credentials.
+unordered_map<string, pair<string, string>> g_own_drives;
 //! Browser URLs (#95): a site's document libraries (drive id, webUrl), and
 //! what a sharing link points at ("drive id|item id"), per credentials.
 unordered_map<string, vector<pair<string, string>>> g_site_libraries;
@@ -144,9 +146,10 @@ SecretMatch LookupSecret(optional_ptr<FileOpener> opener, const string &path) {
 }
 
 // GET `path` on Graph with the usual retries; the reply's JSON object, or
-// throw naming `what`. A 404 says `not_found` instead.
+// throw naming `what`. A 404 says `not_found` instead; `hint` follows any
+// other HTTP error.
 picojson::object GraphGetObject(const AuthContext &auth, const string &path, const string &what,
-                                const string &not_found) {
+                                const string &not_found, const string &hint = string()) {
 	const auto res =
 	    SendWithLogin(*auth.scope, NewRequest("GET", auth.graph_endpoint, path, http::Repeat::SAFE), *auth.login);
 	if (!res.Answered()) {
@@ -157,7 +160,7 @@ picojson::object GraphGetObject(const AuthContext &auth, const string &path, con
 		throw InvalidInputException("sharepoint: %s", not_found);
 	}
 	if (status < 200 || status >= 300) {
-		throw IOException("sharepoint: could not resolve %s (HTTP %d)", what, status);
+		throw IOException("sharepoint: could not resolve %s (HTTP %d)%s", what, status, hint);
 	}
 	picojson::value v;
 	if (!picojson::parse(v, res.response.body).empty() || !v.is<picojson::object>()) {
@@ -191,12 +194,39 @@ string SiteIdOfUrl(const AuthContext &auth, const SharepointWebUrl &url, const s
 	return id;
 }
 
+// The signed-in user's own OneDrive, for a user sign-in that names no site or
+// drive (as duckdb-gdrive's "no DRIVE_ID means My Drive"). The cache key holds
+// the credential fingerprint, so another user's secret asks again.
+pair<string, string> OwnDrive(const AuthContext &auth) {
+	const string cache_key = Fingerprint({auth.credential_fp, auth.graph_endpoint, "me/drive"});
+	{
+		lock_guard<mutex> guard(g_cache_lock);
+		auto it = g_own_drives.find(cache_key);
+		if (it != g_own_drives.end()) {
+			return it->second;
+		}
+	}
+	const string what = "your own OneDrive (the secret names no SITE_URL, DRIVE_ID or SITE_ID)";
+	auto drive = GraphGetObject(
+	    auth, "/v1.0/me/drive?$select=id,driveType", what, string(),
+	    ". This needs a signed-in user who has a OneDrive: an app-only ACCESS_TOKEN has no user. Otherwise add "
+	    "SITE_URL, DRIVE_ID or SITE_ID to the secret.");
+	const pair<string, string> own(JsonString(drive, "id"), JsonString(drive, "driveType"));
+	if (own.first.empty()) {
+		throw IOException("sharepoint: %s has no id", what);
+	}
+	lock_guard<mutex> guard(g_cache_lock);
+	g_own_drives[cache_key] = own;
+	return own;
+}
+
 // Resolve the drive the paths hang off. Prefer an explicit DRIVE_ID; else the
 // site's (SITE_ID, or SITE_URL from the browser) default document library, or
 // the one named DRIVE, or -- for a SITE_URL that goes on into a library --
 // that library. Cached per credentials + site + library. Without any of them,
-// "" when `require_drive` is false (sharepoint_sites() needs no drive).
-string ResolveDriveId(const KeyValueSecret &secret, const AuthContext &auth, bool require_drive) {
+// "" when `require_drive` is false (sharepoint_sites() needs no drive), else
+// the user's own OneDrive, which also sets auth.drive_type.
+string ResolveDriveId(const KeyValueSecret &secret, AuthContext &auth, bool require_drive) {
 	string drive_id = SecretField(secret, "drive_id");
 	if (!drive_id.empty()) {
 		return drive_id;
@@ -208,10 +238,18 @@ string ResolveDriveId(const KeyValueSecret &secret, const AuthContext &auth, boo
 		if (!require_drive) {
 			return string();
 		}
+		const string provider = duckdb_compat::Str(secret.GetProvider());
+		if (MayUseOwnDrive(provider)) {
+			const auto own = OwnDrive(auth);
+			auth.drive_type = own.second;
+			return own.first;
+		}
 		throw InvalidInputException(
-		    "sharepoint: the secret gives no SITE_URL, DRIVE_ID or SITE_ID, so there is no drive to address. "
+		    "sharepoint: the secret gives no SITE_URL, DRIVE_ID or SITE_ID, so there is no drive to address "
+		    "(PROVIDER %s has no signed-in user, so no OneDrive of its own). "
 		    "Add the site's address from the browser, e.g. SITE_URL 'https://contoso.sharepoint.com/sites/Sales' "
-		    "(SELECT * FROM sharepoint_sites() lists the sites you can reach).");
+		    "(SELECT * FROM sharepoint_sites() lists the sites you can reach).",
+		    provider);
 	}
 	// A site's libraries do not move; resolve once per (credentials, cloud,
 	// site, library) instead of extra Graph calls per file operation.
@@ -698,6 +736,7 @@ ResolvedPath ResolvePath(const shared_ptr<RequestScope> &scope, optional_ptr<Fil
 		}
 	}
 	out.auth.drive_id = drive_id;
+	out.auth.drive_type.clear();
 	// The same formula as GetAuthContext's: the file has one identity whether
 	// it is reached by sharepoint:// or by its browser address.
 	out.auth.identity = Fingerprint({auth.credential_fp, auth.graph_endpoint, drive_id});

@@ -45,6 +45,13 @@ FormParams DeviceCodeRequest(const std::string &client_id, const std::string &sc
 //! wording of refresh errors -- one rule, so the two cannot drift.
 bool IsDelegatedCredential(const std::string &provider, bool has_client_secret);
 
+//! Whether a secret of `provider` that names no site or drive may address the
+//! signed-in user's own OneDrive (GET /me/drive). Wider than
+//! IsDelegatedCredential: any `config` secret may hold a user's token (with a
+//! client secret too; a lone ACCESS_TOKEN may also be an app's, which only
+//! /me/drive can tell). The other providers are app or workload identities.
+bool MayUseOwnDrive(const std::string &provider);
+
 //! A device-code user_code fit to show a human: 1-16 of [A-Za-z0-9-]. Refuses
 //! anything that could break the one-line prompt (newline, ANSI escapes).
 bool IsValidUserCode(const std::string &user_code);
