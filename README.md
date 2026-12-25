@@ -651,8 +651,8 @@ LOAD sharepoint;
 | `client_credentials` *(default)* | unattended jobs, as an app | `TENANT_ID`, `CLIENT_ID`, `CLIENT_SECRET` |
 | `credential_chain` | jobs running in Azure, with **no secret at all** | *(optional `CLIENT_ID` of a user-assigned managed identity)* |
 | `client_certificate` | unattended jobs, as an app, with a certificate | `TENANT_ID`, `CLIENT_ID`, `CERTIFICATE_PATH` *(optional `CERTIFICATE_PASSWORD`)* |
-| `device_code` | **as yourself**, any shell | `TENANT_ID`, `CLIENT_ID` *(optional `REFRESH_TOKEN`)* |
-| `authorization_code` | **as yourself**, browser on this machine | `TENANT_ID`, `CLIENT_ID` *(optional `REFRESH_TOKEN`, `REDIRECT_PORT`, default 8020)* |
+| `device_code` | **as yourself**, any shell | `CLIENT_ID` *(optional `TENANT_ID`, `REFRESH_TOKEN`)* |
+| `authorization_code` | **as yourself**, browser on this machine | `CLIENT_ID` *(optional `TENANT_ID`, `REFRESH_TOKEN`, `REDIRECT_PORT`, default 8020)* |
 | `config` | a token you already have | `ACCESS_TOKEN` *(or `REFRESH_TOKEN` + `TENANT_ID`/`CLIENT_ID`, + `CLIENT_SECRET` for a confidential client)* |
 
 **Common to all providers:**
@@ -759,6 +759,12 @@ settings:
 - The **delegated** permissions `Files.ReadWrite.All`, `Sites.ReadWrite.All`
   and `offline_access`, consented.
 
+`TENANT_ID` may be left out; it then means `common`, which works if the app
+accepts accounts of any organisation (a single-tenant app still needs it). A
+secret without `TENANT_ID` that also names no `SITE_URL` or `SITE_ID` asks for
+`Files.ReadWrite.All` and `offline_access` only. That is not enough for lists
+or for finding sites: give `TENANT_ID` or a site, or set `GRAPH_SCOPE`.
+
 ```sql
 CREATE PERSISTENT SECRET sp_me (TYPE sharepoint, PROVIDER device_code,
     TENANT_ID 'contoso.onmicrosoft.com', CLIENT_ID '...', DRIVE_ID 'b!...');
@@ -775,7 +781,7 @@ a token from `make delegated_login`, which writes it to the git-ignored
 `.env.sharepoint.delegated` and never to the terminal.
 
 > **What a delegated secret holds.** The refresh token acts as the user for
-> everything the default scope covers: read and write on every file and site
+> everything the scope covers: by default, read and write on every file and site
 > the user can reach. Narrow it with `GRAPH_SCOPE` (keep `offline_access`).
 > A `PERSISTENT` secret stores the token in DuckDB's secret directory **in
 > plain text**, protected only by file permissions; that is DuckDB's design
@@ -974,7 +980,10 @@ from the environment, or from a git-ignored `.env.sharepoint` (see
 `.env.sharepoint.example`).
 
 The delegated live tests use a test user's refresh token from
-`make delegated_login` (`.env.sharepoint.delegated`). In CI it is the repo
+`make delegated_login` (`.env.sharepoint.delegated`).
+`make delegated_login_personal` signs in a personal Microsoft account (needs
+`SHAREPOINT_PERSONAL_CLIENT_ID`) and writes its token to
+`.env.sharepoint.personal`; no live test uses it yet. In CI the work token is the repo
 secret `SHAREPOINT_USER_REFRESH_TOKEN`. The weekly `RotateRefreshToken.yml`
 workflow redeems it and writes the rotated token back using
 `SECRETS_ROTATION_TOKEN`. That token is a fine-grained PAT for this repository

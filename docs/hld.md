@@ -73,7 +73,12 @@ Entra app with *Allow public client flows* enabled (device code) and/or an
 `http://localhost` *Mobile and desktop applications* redirect (authorization
 code; Entra ignores the port on a localhost redirect), with the delegated
 `Files.ReadWrite.All`, `Sites.ReadWrite.All` and `offline_access` permissions
-consented. There is no `CLIENT_SECRET` option. The scope defaults to
+consented. There is no `CLIENT_SECRET` option. `TENANT_ID` defaults to
+`common`. `CLIENT_ID` will default to a DataZoo app on the global cloud; none is
+registered yet (`kDefaultPublicClientId` is empty), so it is required. The
+scope is `<graph>/Files.ReadWrite.All offline_access` when the tenant is
+`consumers`, or `TENANT_ID` is omitted and no `SITE_URL` / `SITE_ID` is named.
+Otherwise it defaults to
 `<graph>/Files.ReadWrite.All <graph>/Sites.ReadWrite.All offline_access` for
 the configured Graph cloud (`GRAPH_SCOPE` overrides; `offline_access` is what
 makes Entra issue a refresh token).

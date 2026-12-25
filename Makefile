@@ -58,6 +58,12 @@ test_live: release
 delegated_login:
 	@python3 scripts/delegated_login.py
 
+# The same for a personal Microsoft account: needs SHAREPOINT_PERSONAL_CLIENT_ID,
+# writes .env.sharepoint.personal.
+.PHONY: delegated_login_personal
+delegated_login_personal:
+	@python3 scripts/delegated_login.py --personal
+
 # ---------------------------------------------------------------------------
 # The duckdb submodule must sit on the tag we ship against.
 # ---------------------------------------------------------------------------

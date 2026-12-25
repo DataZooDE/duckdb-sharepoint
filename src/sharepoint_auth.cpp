@@ -457,8 +457,23 @@ AuthContext BuildAuthContext(const shared_ptr<RequestScope> &scope_of_query, opt
 	// The providers that sign a user in interactively (and own their secret's
 	// refresh token, writing it back).
 	const bool interactive = provider == "device_code" || provider == "authorization_code";
-	const string tenant = SecretField(secret, "tenant_id");
-	const string client_id = SecretField(secret, "client_id");
+	const string written_tenant = SecretField(secret, "tenant_id");
+	string tenant = written_tenant;
+	string client_id = SecretField(secret, "client_id");
+	// An interactive sign-in may leave TENANT_ID and CLIENT_ID out. Filled in
+	// here, not stored: the scope depends on what the secret itself says.
+	if (interactive) {
+		const auto app = ResolveDelegatedApp(written_tenant, client_id, graph_endpoint, kDefaultPublicClientId);
+		tenant = app.tenant;
+		client_id = app.client_id;
+		if (client_id.empty()) {
+			throw InvalidInputException("sharepoint: secret '%s' (PROVIDER %s) needs CLIENT_ID: there is no default "
+			                            "app for this cloud. Recreate it with the CLIENT_ID of your Entra app",
+			                            duckdb_compat::Str(secret.GetName()), provider);
+		}
+	}
+	const bool files_only = UsesFilesOnlyScope(
+	    written_tenant, !SecretField(secret, "site_url").empty() || !SecretField(secret, "site_id").empty());
 	// Never read for an interactive provider: a public client has no secret.
 	const string client_secret = interactive ? string() : SecretField(secret, "client_secret");
 	// PROVIDER client_certificate: the PEM file, read on every use, so a
@@ -497,8 +512,9 @@ AuthContext BuildAuthContext(const shared_ptr<RequestScope> &scope_of_query, opt
 	// or delegated alike (a refresh token redeems for another resource).
 	const string scope = rest                                                      ? "https://" + rest_host + "/.default"
 	                     : !configured_scope.empty()                                ? configured_scope
-	                     : IsDelegatedCredential(provider, !client_secret.empty()) ? DelegatedGraphScope(graph_endpoint)
-	                                                                               : DefaultGraphScope(graph_endpoint);
+	                     : IsDelegatedCredential(provider, !client_secret.empty())
+	                         ? DelegatedGraphScope(graph_endpoint, files_only)
+	                         : DefaultGraphScope(graph_endpoint);
 	if (client_secret_app) {
 		*client_secret_app = provider == "client_credentials";
 	}

@@ -130,3 +130,59 @@ def test_env_file_is_0600_quoted_and_replaces_a_wider_tmp(dl, tmp_path):
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
     assert f"SHAREPOINT_USER_REFRESH_TOKEN='{TOKEN}'" in out.read_text()
     assert not stale.exists()
+
+
+PERSONAL_CLIENT = "99999999-8888-7777-6666-555555555555"
+
+
+def personal_env(**over):
+    e = {"SHAREPOINT_PERSONAL_CLIENT_ID": PERSONAL_CLIENT}
+    e.update(over)
+    return e
+
+
+def test_personal_mode_signs_in_to_consumers_for_files_only(dl):
+    # A work shell has these set; a personal sign-in must not pick them up.
+    environment = personal_env(SHAREPOINT_TENANT_ID="contoso.onmicrosoft.com", SHAREPOINT_DELEGATED_CLIENT_ID=CLIENT)
+    stub = Stub((200, grant()), (200, {"access_token": "AT", "refresh_token": TOKEN}))
+    values = dl.login(environment, post_fn=stub, sleep=lambda s: None, clock=lambda: 0.0, say=lambda s: None,
+                      personal=True)
+    url, form = stub.calls[0]
+    assert url == "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"
+    assert form == {"client_id": PERSONAL_CLIENT,
+                    "scope": "https://graph.microsoft.com/Files.ReadWrite.All offline_access"}
+    assert values == {"SHAREPOINT_PERSONAL_CLIENT_ID": PERSONAL_CLIENT, "SHAREPOINT_PERSONAL_REFRESH_TOKEN": TOKEN}
+
+
+@pytest.mark.parametrize("over", [
+    {"SHAREPOINT_PERSONAL_CLIENT_ID": ""},
+    {"SHAREPOINT_PERSONAL_CLIENT_ID": "not-a-guid"},
+    # Personal accounts exist in the global cloud only.
+    {"SHAREPOINT_GRAPH_ENDPOINT": "https://graph.microsoft.us"},
+    {"SHAREPOINT_LOGIN_ENDPOINT": "https://login.microsoftonline.us"},
+])
+def test_personal_inputs_are_validated_before_any_request(dl, over):
+    stub = Stub()
+    with pytest.raises(dl.LoginError):
+        dl.login(personal_env(**over), post_fn=stub, sleep=lambda s: None, say=lambda s: None, personal=True)
+    assert stub.calls == []
+
+
+def test_personal_mode_never_touches_the_work_token_file(dl, tmp_path, monkeypatch):
+    work = tmp_path / ".env.sharepoint.delegated"
+    work.write_text("SHAREPOINT_USER_REFRESH_TOKEN='work'\n")
+    monkeypatch.setattr(dl, "REPO_ROOT", tmp_path)
+    monkeypatch.delenv("SHAREPOINT_PERSONAL_ENV_FILE", raising=False)
+    monkeypatch.setenv("SHAREPOINT_DELEGATED_ENV_FILE", str(work))
+    monkeypatch.setattr(dl, "login", lambda env, personal=False: {"SHAREPOINT_PERSONAL_REFRESH_TOKEN": TOKEN})
+    dl.main(["--personal"])
+    assert work.read_text() == "SHAREPOINT_USER_REFRESH_TOKEN='work'\n"
+    out = tmp_path / ".env.sharepoint.personal"
+    assert f"SHAREPOINT_PERSONAL_REFRESH_TOKEN='{TOKEN}'" in out.read_text()
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+def test_an_unknown_argument_is_refused_before_signing_in(dl, monkeypatch):
+    monkeypatch.setattr(dl, "login", lambda *a, **k: pytest.fail("signed in"))
+    with pytest.raises(SystemExit):
+        dl.main(["--persnal"])
