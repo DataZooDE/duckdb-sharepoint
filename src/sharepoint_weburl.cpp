@@ -23,6 +23,16 @@ bool EndsWith(const std::string &s, const std::string &suffix) {
 	return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+//! The lower-cased authority of an "https://" URL (user info and port
+//! included, so an exact comparison rejects them), or "" for anything else.
+std::string HttpsAuthority(const std::string &path) {
+	if (path.size() <= 8 || Lower(path.substr(0, 8)) != kHttps) {
+		return std::string();
+	}
+	const auto end = path.find_first_of("/?#", 8);
+	return Lower(path.substr(8, end == std::string::npos ? std::string::npos : end - 8));
+}
+
 bool IsSharepointHost(const std::string &lower_host) {
 	for (const char *suffix : {".sharepoint.com", ".sharepoint.us", ".sharepoint-mil.us", ".sharepoint.cn"}) {
 		if (EndsWith(lower_host, suffix) && lower_host.size() > std::string(suffix).size()) {
@@ -112,15 +122,28 @@ std::string PercentEncodeSegment(const std::string &segment) {
 }
 
 bool IsSharepointWebUrl(const std::string &path) {
-	if (path.size() <= 8 || Lower(path.substr(0, 8)) != kHttps) {
-		return false;
-	}
-	const auto end = path.find_first_of("/?#", 8);
-	return IsSharepointHost(Lower(path.substr(8, end == std::string::npos ? std::string::npos : end - 8)));
+	return IsSharepointHost(HttpsAuthority(path));
+}
+
+bool IsConsumerOneDriveUrl(const std::string &path) {
+	const auto authority = HttpsAuthority(path);
+	return authority == "1drv.ms" || authority == "onedrive.live.com";
+}
+
+bool IsBrowserUrl(const std::string &path) {
+	return IsSharepointWebUrl(path) || IsConsumerOneDriveUrl(path);
 }
 
 SharepointWebUrlParse ParseSharepointWebUrl(const std::string &url) {
 	SharepointWebUrlParse result;
+	if (IsConsumerOneDriveUrl(url)) {
+		// No library paths to read off these: only Graph knows the item.
+		result.url.host = HttpsAuthority(url);
+		result.url.kind = WebUrlKind::SHARING;
+		result.url.share_url = url;
+		result.ok = true;
+		return result;
+	}
 	if (!IsSharepointWebUrl(url)) {
 		result.error = "not a SharePoint or OneDrive web address (https://<tenant>.sharepoint.com/...)";
 		return result;

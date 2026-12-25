@@ -182,6 +182,18 @@ SELECT * FROM read_csv('https://contoso.sharepoint.com/:x:/s/Sales/EabCdEf123?e=
 SELECT * FROM read_excel_table('https://contoso.sharepoint.com/sites/Sales/Shared%20Documents/plan.xlsx', 'Sales');
 ```
 
+**Personal OneDrive addresses** (`https://1drv.ms/...`,
+`https://onedrive.live.com/...`) work like sharing links: each names one
+existing file, which can be read, not written. The secret must be a sign-in
+that can open it. *Not yet verified against a real consumer account.*
+`sharepoint_versions` gives no path for their earlier versions. With the
+extension loaded, `httpfs` no longer gets these two hosts, also for links that
+it could read without a sign-in.
+
+```sql
+SELECT * FROM read_csv('https://1drv.ms/x/s!AbCdEf?e=XyZ');
+```
+
 These addresses are handled by this extension even when `httpfs` is loaded,
 which would otherwise try them without credentials. `read_sharepoint_files`
 and `sharepoint_changes` take `sharepoint://` paths only.

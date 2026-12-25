@@ -24,6 +24,27 @@ SELECT * FROM read_excel_table('https://contoso.sharepoint.com/:x:/s/Sales/EabCd
 ----
 no `sharepoint` secret configured
 
+# A personal OneDrive address is ours too (never fetched by httpfs).
+statement error
+SELECT * FROM read_csv('https://1drv.ms/x/s!AbCdEf?e=1');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT file_size('https://onedrive.live.com/redir?resid=ABC!123');
+----
+secret configured for
+
+statement error
+SELECT * FROM read_excel_table('https://1drv.ms/x/s!AbCdEf', 'Sales');
+----
+no `sharepoint` secret configured
+
+statement error
+SELECT * FROM sharepoint_versions('https://1drv.ms/x/s!AbCdEf');
+----
+no `sharepoint` secret configured
+
 # SITE_URL is checked when the secret is created.
 statement ok
 CREATE SECRET by_url (TYPE sharepoint, PROVIDER client_credentials, TENANT_ID 'contoso.onmicrosoft.com',
@@ -48,6 +69,12 @@ is not a site address
 statement error
 CREATE SECRET bad (TYPE sharepoint, PROVIDER client_credentials, TENANT_ID 't', CLIENT_ID 'x', CLIENT_SECRET 'y',
     SITE_URL 'https://contoso.sharepoint.com/:x:/s/Sales/Eab');
+----
+is not a site address
+
+statement error
+CREATE SECRET bad (TYPE sharepoint, PROVIDER client_credentials, TENANT_ID 't', CLIENT_ID 'x', CLIENT_SECRET 'y',
+    SITE_URL 'https://1drv.ms/f/s!Ab');
 ----
 is not a site address
 

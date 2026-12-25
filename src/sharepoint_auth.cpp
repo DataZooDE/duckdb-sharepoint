@@ -596,7 +596,7 @@ optional_ptr<FileOpener> OpenerOf(ClientContext &context) {
 
 ResolvedPath ResolvePath(const shared_ptr<RequestScope> &scope, optional_ptr<FileOpener> opener, const string &path) {
 	ResolvedPath out;
-	if (!IsSharepointWebUrl(path)) {
+	if (!IsBrowserUrl(path)) {
 		out.auth = BuildAuthContext(scope, opener, path, true, string(), nullptr);
 		out.path = path;
 		return out;
