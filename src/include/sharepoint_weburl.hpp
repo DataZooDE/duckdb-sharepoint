@@ -24,6 +24,9 @@ namespace sharepoint {
 //   .../_layouts/15/Doc.aspx?sourcedoc={guid}&file=x.xlsx
 //       The address bar of a document open in Office for the web: SHARING
 //       (Graph resolves it).
+//   https://1drv.ms/...  https://onedrive.live.com/...
+//       Personal OneDrive: always SHARING (not yet verified against a real
+//       consumer account).
 // ---------------------------------------------------------------------------
 
 enum class WebUrlKind { DIRECT, SHARING };
@@ -51,12 +54,21 @@ struct SharepointWebUrlParse {
 	SharepointWebUrl url;
 };
 
-//! Cheap test used by FileSystem::CanHandleFile: "https://" and a SharePoint
+//! Cheap test: "https://" and a SharePoint
 //! host (*.sharepoint.com, the US Gov *.sharepoint.us / *.sharepoint-mil.us,
 //! or the China cloud *.sharepoint.cn). Case-insensitive.
 bool IsSharepointWebUrl(const std::string &path);
 
-//! Full parse. Never throws.
+//! A personal (consumer) OneDrive browser address: "https://" and exactly
+//! 1drv.ms or onedrive.live.com -- no user info, port or subdomain. Only ever
+//! sent to Graph as a sharing link, never fetched. Deliberately not part of
+//! IsSharepointWebUrl, which says which hosts may be given a token.
+bool IsConsumerOneDriveUrl(const std::string &path);
+
+//! Either of the two: what FileSystem::CanHandleFile takes besides sharepoint://.
+bool IsBrowserUrl(const std::string &path);
+
+//! Full parse of an IsBrowserUrl address. Never throws.
 SharepointWebUrlParse ParseSharepointWebUrl(const std::string &url);
 
 //! Graph's id for a sharing URL: "u!" + unpadded base64url of the URL.

@@ -51,7 +51,7 @@ unique_ptr<FunctionData> VersionsBind(ClientContext &context, TableFunctionBindI
 			throw InvalidInputException("sharepoint: the path must not be NULL");
 		}
 		const auto arg = StringValue::Get(input.inputs[0]);
-		const string path = IsSharepointUri(arg) || IsSharepointWebUrl(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
+		const string path = IsSharepointUri(arg) || IsBrowserUrl(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
 		const auto target = ResolveSharepointPath(context, path); // a browser URL names its own drive (#95)
 		auto parsed = ParseSharepointUri(target.path);
 		if (!parsed.ok) {
@@ -108,7 +108,20 @@ unique_ptr<FunctionData> VersionsBind(ClientContext &context, TableFunctionBindI
 							modified_by_email = Value(Str(*who, "email"));
 						}
 					}
-					data->rows.push_back({Value(id), Value(IsSharepointWebUrl(path) ? StripUrlQuery(path) + (current ? string() : "?version=" + id) : version_uri.ToString()), Value::BOOLEAN(current), modified,
+					// A personal OneDrive address cannot name an earlier version: its query
+					// is part of the link, and a sharepoint://id: path would be looked up
+					// in the secret's drive. So NULL rather than a path that reads wrong.
+					Value version_path(LogicalType::VARCHAR);
+					if (IsConsumerOneDriveUrl(path)) {
+						if (current) {
+							version_path = Value(path);
+						}
+					} else if (IsSharepointWebUrl(path)) {
+						version_path = Value(StripUrlQuery(path) + (current ? string() : "?version=" + id));
+					} else {
+						version_path = Value(version_uri.ToString());
+					}
+					data->rows.push_back({Value(id), version_path, Value::BOOLEAN(current), modified,
 					                      modified_by, modified_by_email,
 					                      size != o.end() && size->second.is<int64_t>()
 					                          ? Value::BIGINT(size->second.get<int64_t>())

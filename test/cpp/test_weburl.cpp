@@ -109,3 +109,46 @@ TEST_CASE("Percent encoding round-trips a path segment", "[weburl]") {
 	REQUIRE(PercentDecodeUrl("100%") == "100%"); // malformed escape kept
 	REQUIRE(PercentDecodeUrl("%zz") == "%zz");
 }
+
+TEST_CASE("IsConsumerOneDriveUrl: https and exactly the two consumer hosts", "[weburl]") {
+	for (const char *ok : {"https://1drv.ms/x/s!AbCdEf?e=XyZ", "https://1drv.ms/f/c/0123abc/Eab",
+	                       "https://onedrive.live.com/redir?resid=ABC!123&authkey=!x",
+	                       "https://onedrive.live.com/?cid=abc&id=ABC%21123", "HTTPS://1DRV.MS/u/s!Ab",
+	                       "https://OneDrive.Live.com/edit.aspx?resid=1"}) {
+		INFO(ok);
+		REQUIRE(IsConsumerOneDriveUrl(ok));
+		REQUIRE(IsBrowserUrl(ok));
+		// Which hosts may be given a token does not widen.
+		REQUIRE_FALSE(IsSharepointWebUrl(ok));
+	}
+	for (const char *bad : {"http://1drv.ms/x", "http://onedrive.live.com/x", "1drv.ms/x",
+	                        "https://1drv.ms.evil.io/x", "https://evil1drv.ms/x", "https://x.1drv.ms/x",
+	                        "https://1drv.ms./x", "https://onedrive.live.com.evil.io/x",
+	                        "https://evilonedrive.live.com/x", "https://onedrive-live.com/x", "https://live.com/x",
+	                        "https://user@1drv.ms/x", "https://1drv.ms@evil.io/x", "https://1drv.ms:443/x",
+	                        "https://onedrive.live.com:8443/x", "https://1drv.ms%2eevil.io/x",
+	                        "https://1drv.ms\\@evil.io/x", "https://evil.io/https://1drv.ms/x",
+	                        "https://evil.io/?u=https://onedrive.live.com/x", "https://evil.io#@1drv.ms",
+	                        " https://1drv.ms/x", "sharepoint://1drv.ms/x", "https://", ""}) {
+		INFO(bad);
+		REQUIRE_FALSE(IsConsumerOneDriveUrl(bad));
+		REQUIRE_FALSE(IsBrowserUrl(bad));
+	}
+	REQUIRE(IsBrowserUrl("https://contoso.sharepoint.com/x.csv"));
+}
+
+TEST_CASE("ParseSharepointWebUrl: a consumer OneDrive address is a sharing link", "[weburl]") {
+	// Whole, as given: neither the query nor a version= in it is ours to read.
+	for (const std::string link : {"https://1drv.ms/x/s!AbCdEf?e=XyZ",
+	                               "https://onedrive.live.com/redir?resid=ABC!123&authkey=!x",
+	                               "https://onedrive.live.com/personal/abc/_layouts/15/Doc.aspx?sourcedoc=%7B1%7D",
+	                               "https://onedrive.live.com/sites/a/b.csv?version=1.0"}) {
+		INFO(link);
+		const auto p = ParseSharepointWebUrl(link);
+		REQUIRE(p.ok);
+		REQUIRE(p.url.kind == WebUrlKind::SHARING);
+		REQUIRE(p.url.share_url == link);
+		REQUIRE(p.url.version.empty());
+	}
+	REQUIRE_FALSE(ParseSharepointWebUrl("https://1drv.ms.evil.io/x").ok);
+}

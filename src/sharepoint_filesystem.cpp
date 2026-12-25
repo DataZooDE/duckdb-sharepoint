@@ -260,7 +260,7 @@ void SharepointFileSystem::InvalidateMeta(const string &key) {
 }
 
 bool SharepointFileSystem::CanHandleFile(const string &fpath) {
-	return IsSharepointUri(fpath) || IsSharepointWebUrl(fpath);
+	return IsSharepointUri(fpath) || IsBrowserUrl(fpath);
 }
 
 unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOpenFlags flags,
@@ -282,6 +282,11 @@ unique_ptr<FileHandle> SharepointFileSystem::OpenFile(const string &path, FileOp
 				throw IOException("sharepoint: '%s' is an earlier version, which is read-only", path);
 			}
 			if (uri.kind != SharepointUriKind::PATH) {
+				if (IsConsumerOneDriveUrl(path)) {
+					throw IOException("sharepoint: '%s' is a personal OneDrive address, which names one existing "
+					                  "file; to write, use a sharepoint:// path",
+					                  path);
+				}
 				if (IsSharepointWebUrl(path)) {
 					throw IOException("sharepoint: '%s' is a sharing link, which names one existing file; to write, "
 					                  "use the folder's address from the browser or a sharepoint:// path",
@@ -491,7 +496,7 @@ bool SharepointFileSystem::FileExists(const string &filename, optional_ptr<FileO
 	if (!HasAnySharepointSecret(opener)) {
 		return false;
 	}
-	if (!IsSharepointWebUrl(filename) && !ParseSharepointUri(filename).ok) {
+	if (!IsBrowserUrl(filename) && !ParseSharepointUri(filename).ok) {
 		return false;
 	}
 	auto target = ResolveSharepointPath(opener, filename);
@@ -508,7 +513,7 @@ bool SharepointFileSystem::DirectoryExists(const string &directory, optional_ptr
 	if (!HasAnySharepointSecret(opener)) {
 		return false;
 	}
-	if (!IsSharepointWebUrl(directory) && !ParseSharepointUri(directory).ok) {
+	if (!IsBrowserUrl(directory) && !ParseSharepointUri(directory).ok) {
 		return false;
 	}
 	auto target = ResolveSharepointPath(opener, directory);
@@ -696,7 +701,7 @@ bool SharepointFileSystem::TryRemoveFile(const string &filename, optional_ptr<Fi
 	if (IsInPlaceCopyTarget(filename)) {
 		return false;
 	}
-	if (!HasAnySharepointSecret(opener) || (!IsSharepointWebUrl(filename) && !ParseSharepointUri(filename).ok)) {
+	if (!HasAnySharepointSecret(opener) || (!IsBrowserUrl(filename) && !ParseSharepointUri(filename).ok)) {
 		return false; // as FileExists
 	}
 	// In one step: DuckDB cleans up with this after Ctrl-C too, when FileExists

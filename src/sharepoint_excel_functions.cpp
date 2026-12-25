@@ -111,8 +111,8 @@ Workbook OpenWorkbook(ClientContext &context, const string &arg) {
 	// The scheme is optional: read_excel_table('Finance/plan.xlsx', ...) means
 	// the secret's drive, as sharepoint://Finance/plan.xlsx would. A browser
 	// URL or sharing link names its own drive (#95).
-	wb.path = IsSharepointUri(arg) || IsSharepointWebUrl(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
-	if (!IsSharepointWebUrl(wb.path)) {
+	wb.path = IsSharepointUri(arg) || IsBrowserUrl(arg) ? arg : string(SHAREPOINT_SCHEME) + arg;
+	if (!IsBrowserUrl(wb.path)) {
 		// A malformed path or the drive root fails before any secret or network.
 		auto early = ParseSharepointUri(wb.path);
 		if (!early.ok) {
